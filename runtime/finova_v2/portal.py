@@ -14,8 +14,11 @@ from ledger_api.params import QueryParams
 from ledger_api.service import LedgerService
 
 BASE='/api/ledger/portal/'
-READS={'report','settings','trash','metadata','accounts'}
+READS={'report','settings','trash','metadata','accounts','search','export','suggestions','templates','balance-series','account-operations'}
 ACCOUNTS=re.compile(BASE+r'(accounts/(?:create|update)|opening/(?:preview|confirm)|reconcile/(?:preview|confirm))\Z')
+TOOLS=re.compile(BASE+r'(opening-batch/(?:preview|confirm)|accounts/impact)\Z')
+CLEANUP=re.compile(BASE+r'account-cleanup/(preview|confirm)\Z')
+TEMPLATES=re.compile(BASE+r'templates/(create|update|delete)\Z')
 MANAGE=re.compile(BASE+r'(categories|tags)/(create|update|delete)\Z')
 MUTATION=re.compile(BASE+r'transactions/([1-9][0-9]{0,15})/(update|delete|restore)\Z')
 HISTORY=re.compile(BASE+r'transactions/([1-9][0-9]{0,15})/history\Z')
@@ -23,6 +26,18 @@ NOTICE='依帳本既有紀錄計算；已知缺漏月份、待分類資料及舊
 
 
 def route(path,method,query):
+    cleanup=CLEANUP.fullmatch(path)
+    if cleanup and not query:
+        if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','帳戶整理須明確送出',status=405)
+        return ('write','account-cleanup',cleanup[1])
+    tools=TOOLS.fullmatch(path)
+    if tools and not query:
+        if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','帳戶工具須明確送出',status=405)
+        return ('write','account-tools',tools[1])
+    template=TEMPLATES.fullmatch(path)
+    if template and not query:
+        if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','範本管理須明確送出',status=405)
+        return ('write','templates',template[1])
     accounts=ACCOUNTS.fullmatch(path)
     if accounts and not query:
         if method!='POST': raise ApiError('METHOD_NOT_ALLOWED','此操作須明確送出',status=405)
@@ -89,9 +104,30 @@ def report(c,query,*,now=None):
 def read(c,matched,query):
     _,name,tx_id=matched
     if name=='report': return report(c,query)
+    if name=='balance-series':
+        from finova_bridge.account_tools import series
+        from finance_core.errors import WriteError
+        try:return series(c,query)
+        except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None
+    if name=='suggestions':
+        from .suggestions import suggestions
+        return suggestions(c,query)
+    if name in ('search','export'):
+        from .search import search
+        return search(c,query,export=name=='export')
     if query: raise ApiError('VALIDATION_ERROR','此查詢不接受篩選參數')
+    if name=='account-operations':
+        from finova_bridge.account_cleanup import listing
+        from finance_core.errors import WriteError
+        try:return listing(c)
+        except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None
+    if name=='templates':
+        from finova_bridge.templates import snapshot
+        from finance_core.errors import WriteError
+        try:return snapshot(c)
+        except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None
     if name=='accounts':
-        from finance_core.accounts_write import snapshot
+        from finova_bridge.account_state import snapshot
         from finance_core.errors import WriteError
         try:return snapshot(c)
         except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None

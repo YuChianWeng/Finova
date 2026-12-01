@@ -107,3 +107,43 @@ it('allows only the explicit portal reports and lifecycle POSTs on the exact own
   for(const [,opts] of fetcher.mock.calls.slice(-3))expect(opts).toMatchObject({method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'strict-origin'});
   lockOwner();
 });
+
+it('bounds search and CSV to authenticated same-origin GETs with distinct query keys',async()=>{
+  vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-e.test/finance/'));
+  vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});
+  const reply=(data:unknown)=>new Response(JSON.stringify({version:1,data}));
+  const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'E'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
+  const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');
+  for(const name of ['search','export'])await ownerLedgerFetch(`/api/ledger/portal/${name}?from=2026-11-01&to=2026-11-30&q=test`,'GET');
+  for(const [path,method] of [['search?from=x&to=y&from=z','GET'],['export?from=x&to=y&unknown=z','GET'],['search?from=x&to=y','POST'],['export?from=x&to=y','POST'],['search?from=x&to=y&q='+('a'.repeat(3100)),'GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method)).toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(3);lockOwner();
+});
+
+it('pins suggestions and template reads and mutations without broadening planning writes',async()=>{
+ vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-g.test/finance/'));vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});
+ const reply=(data:unknown)=>new Response(JSON.stringify({version:1,data}));const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'G'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
+ const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');
+ await ownerLedgerFetch('/api/ledger/portal/templates','GET');await ownerLedgerFetch('/api/ledger/portal/suggestions?q=test&type=expense&limit=5','GET');
+ for(const action of ['create','update','delete'])await ownerLedgerFetch('/api/ledger/portal/templates/'+action,'POST',{});
+ for(const [path,method] of [['templates/apply','POST'],['templates/create','GET'],['templates/create?x=1','POST'],['suggestions?q=x&type=expense&limit=5&q=y','GET'],['suggestions?q=x&type=expense&limit=5','POST'],['recurring/create','POST']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method)).toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(6);lockOwner();
+});
+
+it('pins account tools to explicit batch endpoints and an exact three-key balance query',async()=>{
+ vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-h.test/finance/'));vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});
+ const reply=(data:unknown)=>new Response(JSON.stringify({version:1,data}));const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'H'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
+ const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');
+ await ownerLedgerFetch('/api/ledger/portal/balance-series?account=wallet&from=2026-11-01&to=2026-11-30','GET');
+ for(const path of ['opening-batch/preview','opening-batch/confirm','accounts/impact'])await ownerLedgerFetch('/api/ledger/portal/'+path,'POST',{});
+ for(const [path,method] of [['accounts/merge/confirm','POST'],['accounts/delete','POST'],['opening-batch/confirm','GET'],['opening-batch/confirm?x=1','POST'],['balance-series?account=x&from=x&from=y','GET'],['balance-series?account=x&from=x&to=y&extra=1','GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(5);lockOwner();
+});
+
+it('pins cleanup to preview and confirm without exposing generic deletion or merge APIs',async()=>{
+ vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-i.test/finance/'));vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});
+ const reply=(data:unknown)=>new Response(JSON.stringify({version:1,data}));const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'I'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
+ const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');await ownerLedgerFetch('/api/ledger/portal/account-operations','GET');
+ for(const action of ['preview','confirm'])await ownerLedgerFetch('/api/ledger/portal/account-cleanup/'+action,'POST',{});
+ for(const [path,method] of [['account-cleanup/confirm','GET'],['account-cleanup/confirm?x=1','POST'],['accounts/delete','POST'],['accounts/merge','POST'],['account-operations?limit=1','GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(4);lockOwner();
+});

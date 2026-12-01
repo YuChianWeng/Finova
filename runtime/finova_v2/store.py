@@ -49,7 +49,7 @@ class Store(V1Store):
         return {'status':result.status,'transaction':item}
 
     def mutate(self,matched,payload,check_enabled,authorized):
-        if matched[1] in ('transfer','metadata','accounts'):
+        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup'):
             return self.operation(matched,payload,check_enabled,authorized)
         from finova_bridge.lifecycle import mutate
         action,tx_id=matched[1:]
@@ -73,13 +73,38 @@ class Store(V1Store):
             with closing(self._open(write=True)) as c:
                 self._verify_schema(c)
                 now=datetime.now(TAIPEI);request_id=str(uuid.uuid4())
+                if matched[1]=='account-cleanup':
+                    from finova_bridge.account_cleanup import preview,mutate
+                    with authorized():
+                        check_enabled()
+                        if matched[2]=='preview':
+                            with self.reading() as r:result=preview(r,payload,now=now)
+                            check_enabled();return result
+                        return mutate(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
+                if matched[1]=='account-tools':
+                    from finova_bridge.account_tools import batch_preview,confirm_batch,impact
+                    with authorized():
+                        check_enabled()
+                        if matched[2]!='opening-batch/confirm':
+                            with self.reading() as r:
+                                result=impact(r,payload) if matched[2]=='accounts/impact' else batch_preview(r,payload,now=now)
+                            check_enabled();return result
+                        return confirm_batch(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
+                if matched[1]=='templates':
+                    from finova_bridge.templates import mutate as templates
+                    with authorized():
+                        check_enabled()
+                        return templates(c,matched[2],payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='accounts':
-                    from finance_core.accounts_write import mutate as accounts,preview
+                    from finance_core.accounts_write import preview
+                    from finova_bridge.account_state import mutate as accounts,ensure_visible
                     kind,action=matched[2].split('/')
                     with authorized():
                         check_enabled()
                         if action=='preview':
-                            with self.reading() as r:result=preview(r,kind,payload,now=now)
+                            with self.reading() as r:
+                                if isinstance(payload,dict):ensure_visible(r,payload.get('id'))
+                                result=preview(r,kind,payload,now=now)
                             check_enabled();return result
                         return accounts(c,action if kind=='accounts' else kind,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='transfer':

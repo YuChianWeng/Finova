@@ -11,6 +11,16 @@ const del = <T>(p: string, body?: unknown) => request<T>("DELETE", p, { body });
 const e = encodeURIComponent;
 
 export const api = {
+  portalAccountOperations: () => get<import('../ui/account-cleanup').CleanupOperations>('/portal/account-operations'),
+  portalCleanupPreview: (body:unknown) => post<import('../ui/account-cleanup').CleanupPreview>('/portal/account-cleanup/preview',body),
+  portalCleanupConfirm: (body:unknown) => post<{status:string;id:string}>('/portal/account-cleanup/confirm',body),
+  portalBalanceSeries: (account:string,from:string,to:string) => get<import('../ui/account-tools').BalanceSeries>('/portal/balance-series',{account,from,to}),
+  portalOpeningBatchPreview: (body:unknown) => post<import('../ui/account-tools').BatchPreview>('/portal/opening-batch/preview',body),
+  portalOpeningBatchConfirm: (body:unknown) => post<{status:string;id:string;updated:string[]}>('/portal/opening-batch/confirm',body),
+  portalAccountImpact: (body:unknown) => post<import('../ui/account-tools').AccountImpact>('/portal/accounts/impact',body),
+  portalTemplates: () => get<import('../ui/template-pages').TemplateData>('/portal/templates'),
+  portalTemplateWrite: (action:'create'|'update'|'delete',body:unknown) => post<{status:string;id:string}>('/portal/templates/'+action,body),
+  portalSuggestions: (q:string,type:'expense'|'income') => get<{rows:L.MerchantSuggestion[]}>('/portal/suggestions',{q,type,limit:5}),
   portalAccounts: () => get<import('../ui/account-pages').AccountsData>('/portal/accounts'),
   portalAccountWrite: (path:string,body:unknown) => post<{status:string;id:string}>(`/portal/${path}`,body),
   portalAccountPreview: (kind:'opening'|'reconcile',body:unknown) => post<import('../ui/account-pages').BalancePreview>(`/portal/${kind}/preview`,body),
@@ -23,6 +33,8 @@ export const api = {
   portalHistory: (id:number) => get<{history:import('../ui/portal-pages').Change[]}>(`/portal/transactions/${id}/history`),
   portalMutate: (id:number,action:'update'|'delete'|'restore',body:unknown) => post<{action:string;ids:number[];version:number|null}>(`/portal/transactions/${id}/${action}`,body),
   capabilities: () => get<PortalCapabilities>('/capabilities'),
+  portalSearch: (query: HistoryQuery) => get<HistoryPage>('/portal/search',query),
+  portalExport: (query: HistoryQuery & {snapshot:string}) => get<import('../types/portal').CsvExport>('/portal/export',query),
   history: (query: HistoryQuery) => get<HistoryPage>('/history', query),
   /* ---------- 讀取 §3 ---------- */
   catalog: () => get<L.Catalog>("/catalog"),

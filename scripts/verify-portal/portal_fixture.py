@@ -30,6 +30,10 @@ V2 = 'finova_v2.runtime' in (TARGET/'launch.py').read_text()
 BATCH=(TARGET/'finova_v2/portal.py').exists()
 DAILY=(TARGET/'finance_core/metadata_write.py').exists()
 ACCOUNTS=(TARGET/'finance_core/accounts_write.py').exists()
+SEARCH=(TARGET/'finova_v2/search.py').exists()
+EFFICIENCY=(TARGET/'finova_bridge/templates.py').exists()
+ACCOUNT_TOOLS=(TARGET/'finova_bridge/account_tools.py').exists()
+CLEANUP=(TARGET/'finova_bridge/account_cleanup.py').exists()
 
 
 def migrate_fixture(run,f):
@@ -54,6 +58,8 @@ def fixture_app(run, edge, f, runtime=TARGET, seconds=900):
     edge.batch=BATCH and runtime==TARGET
     edge.daily=DAILY and runtime==TARGET
     edge.accounts=ACCOUNTS and runtime==TARGET
+    edge.search=SEARCH and runtime==TARGET
+    edge.efficiency=EFFICIENCY and runtime==TARGET
     if V2 and runtime!=OLD: migrate_fixture(run,f)
     # Separate interpreters load each package's own exact pins, including during upgrade.
     app = subprocess.Popen([prev.PY,'-IBS',str(SUITE/'serve_fixture.py'),str(runtime),str(f.sandbox_db(run)),
@@ -81,13 +87,13 @@ def browser(run, engine, phase, edge, peer, credential, **options):
            'playwright_version':os.environ.get('FINOVA_PLAYWRIGHT_VERSION','1.55.1'),
            'bundled_chromium':os.environ.get('FINOVA_BUNDLED_CHROMIUM')=='1',
            'engine':engine, 'phase':phase, 'profile':str(run/'profile'), 'credential':credential,
-           'screens':SCREENS.is_dir(), 'v2':getattr(edge,'v2',False),'batch':getattr(edge,'batch',False),'daily':getattr(edge,'daily',False),'accounts':getattr(edge,'accounts',False), **options}
+           'screens':SCREENS.is_dir(), 'v2':getattr(edge,'v2',False),'batch':getattr(edge,'batch',False),'daily':getattr(edge,'daily',False),'accounts':getattr(edge,'accounts',False),'searchBatch':getattr(edge,'search',False),'efficiency':getattr(edge,'efficiency',False), **options}
     home = run/'home'
     env = {'HOME':str(home),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','NODE_PATH':'/fixture/node_modules',
            'TMPDIR':str(run),'PLAYWRIGHT_BROWSERS_PATH':'/ms-playwright','XDG_DATA_HOME':str(home/'.local/share'),
            'XDG_CONFIG_HOME':str(home/'.config'),'XDG_CACHE_HOME':str(home/'.cache')}
     p = subprocess.run(['/usr/bin/node',str(SUITE/'portal_ui.cjs')], input=json.dumps(doc), cwd=run,
-                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch') else 83)
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch','efficiency-batch','account-tools-batch','account-cleanup-batch') else 83)
     if p.returncode or p.stderr:
         if SCREENS.is_dir():
             (SCREENS/'transport-error.json').write_text(json.dumps(edge.capture))
@@ -156,16 +162,19 @@ def suite(rp, f, root, engine, mode):
                     return 'absent' if value is None else 'null' if value == 'null' else 'exact' if value == exact else 'local-peer' if value.startswith(own+'/') else 'other'
                 rec = {'path':path if path in (f.LOGIN, f.LOGOUT, f.SESSION, f.TX, f.CAT, f.API+'capabilities', f.API+'history', '/during-login')
                                              else path if path.startswith(f.API+'portal/') else 'detail' if re.fullmatch(re.escape(f.TX)+r'/[1-9]\d*',path) else 'other',
-                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'other', 'method':self.command,'status':code,
+                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'bounded-search' if path in (f.API+'portal/search',f.API+'portal/export') else 'bounded-suggestions' if path==f.API+'portal/suggestions' else 'bounded-balances' if path==f.API+'portal/balance-series' else 'other', 'method':self.command,'status':code,
                      'origin':shape(self.headers.get('Origin'),own), 'referer':shape(self.headers.get('Referer'),own+'/'),
                      'site':self.headers.get('Sec-Fetch-Site'), 'csrf':self.headers.get('X-Ledger-CSRF') == '1',
                      'cookie':'Cookie' in self.headers, 'authorization':'Authorization' in self.headers, 'tls':self.connection.version()}
                 self.server.capture.append(rec)
-                if self.command=='POST' and (path==f.TX and getattr(self.server,'drop_ack',False) or path==f.API+'portal/transfers' and getattr(self.server,'drop_transfer_ack',False) or path==f.API+'portal/accounts/create' and getattr(self.server,'drop_account_ack',False)):
+                if self.command=='POST' and (path==f.TX and getattr(self.server,'drop_ack',False) or path==f.API+'portal/transfers' and getattr(self.server,'drop_transfer_ack',False) or path==f.API+'portal/accounts/create' and getattr(self.server,'drop_account_ack',False) or path==f.API+'portal/templates/create' and getattr(self.server,'drop_template_ack',False) or path==f.API+'portal/opening-batch/confirm' and getattr(self.server,'drop_batch_ack',False) or path==f.API+'portal/account-cleanup/confirm' and getattr(self.server,'drop_cleanup_ack',False)):
                     assert code==200
                     self.server.drop_ack = False
                     self.server.drop_transfer_ack = False
                     self.server.drop_account_ack = False
+                    self.server.drop_template_ack = False
+                    self.server.drop_batch_ack = False
+                    self.server.drop_cleanup_ack = False
                     rec['dropped_after_backend_response'] = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     raise ConnectionAbortedError()  # do not send bytes after the real commit
@@ -226,13 +235,13 @@ def suite(rp, f, root, engine, mode):
             opts = [x for x in rows if x['method']=='OPTIONS']
             assert len(rows)==len(posts)+len(gets)+len(opts), 'method_surface'
             assert all(not x['cookie'] and x['tls'] in ('TLSv1.2','TLSv1.3') for x in rows), 'cookie_tls'
-            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
+            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
                        x['site']=='same-origin' and x['csrf'] and x['referer'] in ('exact','absent') and x['authorization']==(x['path']!=f.LOGIN) for x in posts), 'exact_origin_posts'
             actual_posts=[x['status'] for x in posts if x['path']==f.TX]
             assert actual_posts == expected_posts, 'expected_browser_posts_'+phase+'_'+str(actual_posts).replace(' ','').replace('[','').replace(']','').replace(',','_')
             assert all(x['status']==200 or phase in ('portal-batch','daily-batch','accounts-batch') and x['status'] in (400,409) for x in posts if x['path']!=f.TX)
             assert gets and all((x['path'] in (f.SESSION,f.CAT,f.TX,f.API+'capabilities',f.API+'history','detail') or x['path'].startswith(f.API+'portal/')) and
-                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='') and
+                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='bounded-search' if x['path'] in (f.API+'portal/search',f.API+'portal/export') else x['query']=='bounded-suggestions' if x['path']==f.API+'portal/suggestions' else x['query']=='bounded-balances' if x['path']==f.API+'portal/balance-series' else x['query']=='') and
                                 x['origin']==x['referer']=='absent' and x['authorization'] and not x['csrf'] for x in gets), 'read_scope'
             if peer_options:
                 assert len(opts)==1 and opts[0]['status']==403 and opts[0]['path']==f.TX and not opts[0]['authorization'], 'sibling_preflight'
@@ -328,6 +337,102 @@ def suite(rp, f, root, engine, mode):
                     assert c.execute('PRAGMA foreign_key_check').fetchall()==[]
                     assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
                 report['sqlite']['accounts_batch']={'new_accounts':1,'reconciliations':3,'adjustments':1,'schema_version':2,'same_key_account_replay':True}
+
+        def search_case():
+            assert SEARCH
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                stamp=datetime.now(f.TAIPEI).replace(hour=0,minute=0,second=0,microsecond=0).isoformat()
+                for i in range(32):
+                    assert f.chat(run,f'合成查詢 {i+1:02d}',(datetime.fromisoformat(stamp)-timedelta(days=i%4)).isoformat(),account='測試錢包',category='food',amount=str(i+1),note='中文查詢與匯出')['status']=='created'
+                before=f.sql_snapshot(run)
+                with fixture_app(run,edge,f):ui(run,'search-batch',cred)
+                assert f.sql_snapshot(run)==before
+                report['sqlite']['search_batch']={'ledger_unchanged':True,'rows':32,'export_all_matches':True}
+
+        def efficiency_case():
+            assert EFFICIENCY
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                stamp=datetime.now(f.TAIPEI).replace(hour=0,minute=0,second=0,microsecond=0).isoformat()
+                for i in range(2):assert f.chat(run,'合成常用早餐',stamp,account='測試錢包',category='food',amount='9.50',note='合成名稱紀錄'+str(i))['status']=='created'
+                f.arm(run);edge.drop_template_ack=True
+                with fixture_app(run,edge,f):ui(run,'efficiency-batch',cred,[200])
+                assert edge.drop_template_ack is False
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==4
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_template'").fetchone()[0]==3
+                    assert c.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'finova.template.v1:%'").fetchone()[0]==1
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['efficiency_batch']={'financial_rows_added':1,'template_events':3,'lost_ack_replay_added':0,'schema_version':2}
+
+        def account_tools_case():
+            assert ACCOUNT_TOOLS
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                stamp=datetime.now(f.TAIPEI).replace(microsecond=0).isoformat()
+                with closing(sqlite3.connect(db)) as c:
+                    for key,label,group,debt in [('ToolsBank','合成工具銀行','bank',0),('ToolsCard','合成工具信用卡','credit_card',1)]:
+                        c.execute("INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,is_debt,created_at,updated_at) VALUES(?,?,'TWD',?,?,'living',?,?,?)",(key,label,'credit_card' if debt else 'other',group,debt,stamp,stamp))
+                    c.commit()
+                f.arm(run);edge.drop_batch_ack=True
+                with fixture_app(run,edge,f):ui(run,'account-tools-batch',cred)
+                assert edge.drop_batch_ack is False
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==1
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'opening-batch:%'").fetchone()[0]==1
+                    assert c.execute('SELECT COUNT(*) FROM accounts WHERE opening_date IS NOT NULL').fetchone()[0]==3
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['account_tools_batch']={'financial_rows_added':0,'batch_events':1,'opening_accounts':3,'schema_version':2,'lost_ack_replay_added':0}
+
+        def cleanup_case():
+            assert CLEANUP
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                stamp=datetime.now(f.TAIPEI).replace(microsecond=0).isoformat()
+                import uuid
+                from contextlib import nullcontext
+                sys.path.insert(0,str(TARGET))
+                from finova_bridge.web_transaction import create as seed_create,parse as seed_parse
+                with closing(sqlite3.connect(db)) as c:
+                    c.row_factory=sqlite3.Row;c.execute('PRAGMA foreign_keys=ON')
+                    for key,label in [('CleanupEmpty','合成整理空帳戶'),('CleanupSource','合成整理來源'),('CleanupTarget','合成整理目標'),('CleanupBlocked','合成整理已有期初')]:
+                        c.execute("INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,created_at,updated_at) VALUES(?,?,'TWD','other','bank','living',?,?)",(key,label,stamp,stamp))
+                    c.execute("UPDATE accounts SET opening_date=?,opening_balance_minor=10000 WHERE account_key='CleanupBlocked'",(stamp[:10],));c.commit()
+                    seeded=[]
+                    for i,amount in enumerate(['9.25','5.50']):
+                        body={'idempotency_key':'web:'+str(uuid.uuid4()),'type':'expense','amount':amount,'currency':'TWD','account_key':'CleanupSource','category_key':'food','occurred_at':stamp,'merchant':'合成整理支出'+str(i),'note':'隔離合成資料','tag_ids':[],'project_id':None}
+                        created=seed_create(c,seed_parse(body),now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
+                        seeded.extend(created.ids)
+                f.arm(run);edge.drop_cleanup_ack=True
+                with fixture_app(run,edge,f):ui(run,'account-cleanup-batch',cred)
+                assert edge.drop_cleanup_ack is False
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==3
+                    assert {r[0] for r in c.execute("SELECT id FROM transactions WHERE account_key='CleanupTarget'")}==set(seeded)
+                    assert c.execute("SELECT COUNT(*) FROM transactions WHERE account_key='CleanupSource'").fetchone()[0]==0
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'account-cleanup:%'").fetchone()[0]==5
+                    assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action='update'").fetchone()[0]==6
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['account_cleanup_batch']={'financial_rows_added':0,'cleanup_events':5,'moved_ids_preserved':2,'row_updates':6,'schema_version':2,'lost_ack_replay_added':0}
+
+        if mode=='cleanup':
+            cleanup_case()
+            return report
+
+        if mode=='account-tools':
+            account_tools_case()
+            return report
+
+        if mode=='efficiency':
+            efficiency_case()
+            return report
+
+        if mode=='search':
+            search_case()
+            return report
 
         if mode=='accounts':
             accounts_case()
@@ -548,6 +653,10 @@ def suite(rp, f, root, engine, mode):
                     report['sqlite']['home_refresh_after_create']=True
             if DAILY:daily_case()
             if ACCOUNTS:accounts_case()
+            if SEARCH:search_case()
+            if EFFICIENCY:efficiency_case()
+            if ACCOUNT_TOOLS:account_tools_case()
+            if CLEANUP:cleanup_case()
             operator_case()
         return report
 
@@ -557,7 +666,7 @@ def main():
     assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
     assert re.search(r'^CapEff:\s+0+$',Path('/proc/self/status').read_text(),re.M)
     engine, mode = sys.argv[1:]
-    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts')
+    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts','search','efficiency','account-tools','cleanup')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir='/tmp',prefix='finova-portal-') as temp:
         root = Path(temp)

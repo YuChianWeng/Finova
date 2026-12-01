@@ -3,7 +3,20 @@ const BASE = '/api/ledger';
 const AUTH = BASE + '/auth/';
 const reads = new Set([BASE + '/catalog', BASE + '/capabilities', BASE + '/transactions', BASE + '/transactions?limit=25&types=expense']);
 const portalRead = (path: string) => {
-  if (/^\/api\/ledger\/portal\/(settings|trash|metadata|accounts)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/history$/.test(path)) return true;
+  if (/^\/api\/ledger\/portal\/(settings|trash|metadata|accounts|templates|account-operations)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/history$/.test(path)) return true;
+  if(path.startsWith(BASE+'/portal/balance-series?')&&path.length<=750){
+    const pairs=[...new URLSearchParams(path.slice(path.indexOf('?')+1))];
+    return pairs.length===3&&new Set(pairs.map(([k])=>k)).size===3&&pairs.every(([k])=>['account','from','to'].includes(k));
+  }
+  if(path.startsWith(BASE+'/portal/suggestions?')&&path.length<=1500){
+    const pairs=[...new URLSearchParams(path.slice(path.indexOf('?')+1))];
+    return pairs.length===3&&new Set(pairs.map(([k])=>k)).size===3&&pairs.every(([k])=>['q','type','limit'].includes(k));
+  }
+  if (/^\/api\/ledger\/portal\/(search|export)\?/.test(path) && path.length<=3100) {
+    const pairs=[...new URLSearchParams(path.slice(path.indexOf('?')+1))];
+    const keys=pairs.map(([k])=>k);
+    return keys.includes('from') && keys.includes('to') && new Set(keys).size===keys.length && keys.every(k=>['from','to','account','category','tag','type','q','min','max','sort','mode','currency','merchant','limit','cursor','snapshot'].includes(k));
+  }
   if (!path.startsWith(BASE+'/portal/report?') || path.length>180) return false;
   const pairs=[...new URLSearchParams(path.slice(path.indexOf('?')+1))];
   return pairs.length===2 && new Set(pairs.map(([k])=>k)).size===2 && pairs.every(([k,v])=>['from','to'].includes(k)&&/^\d{4}-\d{2}-\d{2}$/.test(v));
@@ -58,7 +71,7 @@ export function ownerLedgerFetch(path: string, method: string, body?: unknown, s
       keys.every(k => ['from', 'to', 'limit', 'account', 'cursor'].includes(k));
   })();
   if (!(method === 'GET' && (reads.has(path) || portalRead(path) || history || /^\/api\/ledger\/transactions\/[1-9][0-9]{0,15}$/.test(path))) &&
-      !(method === 'POST' && (path === BASE + '/transactions' || path === BASE+'/portal/transfers' || /^\/api\/ledger\/portal\/(?:accounts\/(?:create|update)|(?:opening|reconcile)\/(?:preview|confirm))$/.test(path) || /^\/api\/ledger\/portal\/(categories|tags)\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/(update|delete|restore)$/.test(path)))) throw new Error('Unknown Finova endpoint');
+      !(method === 'POST' && (path === BASE + '/transactions' || path === BASE+'/portal/transfers' || /^\/api\/ledger\/portal\/account-cleanup\/(preview|confirm)$/.test(path) || /^\/api\/ledger\/portal\/(opening-batch\/(preview|confirm)|accounts\/impact)$/.test(path) || /^\/api\/ledger\/portal\/templates\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/(?:accounts\/(?:create|update)|(?:opening|reconcile)\/(?:preview|confirm))$/.test(path) || /^\/api\/ledger\/portal\/(categories|tags)\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/(update|delete|restore)$/.test(path)))) throw new Error('Unknown Finova endpoint');
   return authenticatedFetch(path, method, body, signal);
 }
 

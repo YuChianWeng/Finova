@@ -48,6 +48,10 @@ def choices(connection,*,readable=False,cards=False):
         ORDER BY a.sort_order,a.display_name,a.account_key""",{"cards":int(cards),"readable":int(readable)}):
         if isinstance(key,str) and legacy.FIELD.fullmatch(key) and legacy.label(name):
             accounts[key]=name
+    from .account_state import deleted_keys
+    try:hidden=deleted_keys(connection)
+    except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None
+    accounts={key:name for key,name in accounts.items() if key not in hidden}
     categories={key:name for key,name in connection.execute("""SELECT category_key,display_name FROM categories
         WHERE is_active=1 AND kind IN ('expense','income') AND (?=1 OR (is_hidden=0 AND NOT EXISTS (SELECT 1 FROM categories p WHERE p.category_key=categories.parent_category AND p.is_hidden=1))) ORDER BY sort_order,category_key""",(int(readable),))
         if isinstance(key,str) and legacy.FIELD.fullmatch(key) and legacy.label(name)}

@@ -52,6 +52,8 @@ let privatePolicy: PortalCapabilities | null = null;
 export function setPrivatePolicy(value: PortalCapabilities | null) { privatePolicy = value; }
 const privateTransfer = () => !!privatePolicy?.features.transfer_create;
 const privateTags = () => !!privatePolicy?.features.transaction_tags;
+const privateSuggestions = () => !!privatePolicy?.features.merchant_suggestions;
+const privateTemplates = () => !!privatePolicy?.features.templates_write;
 const privateIncome = () => !!privatePolicy?.features.income_create;
 const privateGroups = () => privatePolicy?.write_scope.account_groups ?? ['cash'];
 export const entryState = () => E;
@@ -219,7 +221,7 @@ function amountBlock(): string {
   const amt = `<div class="arow ${e.err.amt ? "bad" : ""}">${curChip}<label class="vh" for="e-amt">${cross ? "轉出金額" : "金額"}</label><input id="e-amt" class="amt-in" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(e.amt)}" autocomplete="off" ${e.err.amt ? 'aria-invalid="true" aria-describedby="err-amt"' : ""}><button class="ibtn calc-btn" data-a="e-plus" aria-label="加（輸入算式，例如 120+35）">${ic("plus")}</button></div>${preview}${errP("amt")}`;
   const amtIn = cross ? `<div class="arow ${e.err.amtIn ? "bad" : ""}"><span class="cur-chip static">${esc(toAcc!.currency)}</span><label class="vh" for="e-amtin">轉入金額（${esc(toAcc!.currency)}）</label><input id="e-amtin" class="amt-in sm" inputmode="decimal" placeholder="轉入金額" value="${esc(e.amtIn)}" autocomplete="off"></div>${errP("amtIn")}` : "";
   const suggest = e.sugg.length ? `<div class="sugg" role="listbox" aria-label="名稱建議">${e.sugg.map((s, i) => `<button data-a="sug" data-i="${i}" role="option"><span>${esc(s.merchant)}</span><span class="xs mu">${esc(s.last_category_key ? catLabel(s.last_category_key) : "")}${s.last_account_key ? " · " + esc(accOpt(s.last_account_key)?.name ?? "") : ""} · ${s.use_count} 次</span></button>`).join("")}</div>` : "";
-  if (IOS_PWA) return `<div class="amtblk"><div class="amtcol"><span class="eyebrow">${tr?'轉出':e.type === 'income' ? '收入' : '支出'}金額</span>${amt}${tr?'':`<div class="nrow">${ic("receipt", "s")}<label class="vh" for="e-m">名稱（選填）</label><input id="e-m" placeholder="名稱（選填）" value="${esc(e.m)}" autocomplete="off" maxlength="120"></div>`}</div></div>`;
+  if (IOS_PWA) return `<div class="amtblk"><div class="amtcol"><span class="eyebrow">${tr?'轉出':e.type === 'income' ? '收入' : '支出'}金額</span>${amt}${tr?'':`<div class="nrow">${ic("receipt", "s")}<label class="vh" for="e-m">名稱（選填）</label><input id="e-m" placeholder="名稱（選填）" value="${esc(e.m)}" autocomplete="off" maxlength="120"></div><div id="sugg">${suggest}</div>`}</div></div>`;
   const name = tr ? "" : `<div class="nrow ${e.err.m ? "bad" : ""}">${ic("receipt", "s")}<label class="vh" for="e-m">名稱</label><input id="e-m" placeholder="名稱" value="${esc(e.m)}" autocomplete="off" maxlength="200"><button class="ibtn bare" data-a="e-star" aria-label="加入常用範本（即將推出）">${ic("star", "s")}</button></div><div id="sugg">${suggest}</div>${errP("m")}`;
   return `<div class="amtblk"><button class="photo" data-a="e-photo" aria-label="收據照片（即將推出）" aria-disabled="true">${ic("camera")}<span>即將推出</span></button><div class="amtcol">${amt}${amtIn}${name}</div></div>`;
 }
@@ -287,7 +289,7 @@ function bodyHTML(): string {
   if (isSoon(e.tab)) return formErr + tabs() + soonPanel(e.tab);
   const cat = e.type === "transfer" ? "" : `<div class="fld">${catGrid()}${errP("cat")}</div>`;
   const note = `<div class="fld"><label class="vh" for="e-note">備註</label><textarea id="e-note" class="in note-in" rows="2" maxlength="200" placeholder="備註">${esc(e.note)}</textarea>${errP("note")}</div>`;
-  if (IOS_PWA) return formErr + (privateIncome() ? tabs() : '') + `<div class="ios-entry-kind"><b>${e.type==='transfer'?'轉帳／繳卡費':e.type==='income'?'收入':'支出'} · TWD</b></div>`+cat+amountBlock()+fields()+note+`<button class="btn wide" data-a="e-save" data-again="1" ${e.busy?'disabled':''}>${ic('plus','s')} 儲存並再記一筆</button>`;
+  if (IOS_PWA) return formErr + (privateIncome() ? tabs() : '') + `<div class="ios-entry-kind"><b>${e.type==='transfer'?'轉帳／繳卡費':e.type==='income'?'收入':'支出'} · TWD</b></div>`+cat+amountBlock()+fields()+note+(privateTemplates()?`<div class="portal-actions"><button class="btn" data-a="entry-template-list" ${!app.online?'disabled':''}>常用範本</button>${e.type!=='transfer'?`<button class="btn" data-a="entry-template-save" ${!app.online?'disabled':''}>將表單存成範本</button>`:''}</div>`:'')+`<button class="btn wide" data-a="e-save" data-again="1" ${e.busy?'disabled':''}>${ic('plus','s')} 儲存並再記一筆</button>`;
   const dis = e.busy ? "disabled" : "";
   const actionsRow = e.mode === "edit"
     ? `<div class="row e-more"><button class="btn dg-t" data-a="askdel" data-id="${e.id}" ${dis}>${ic("trash", "s")}刪除</button><button class="btn" data-a="e-copy" ${dis}>${ic("copy", "s")}複製成新的一筆</button></div>`
@@ -545,7 +547,7 @@ actions({
   "e-tab"(el) {
     const e = E!; const v = el.dataset.v as Tab; if (e.tab === v) return;
     if (IOS_PWA && (e.busy || v !== 'expense' && !(v === 'income' && privateIncome()) && !(v==='transfer'&&privateTransfer()))) return;
-    e.tab = v; e.err = {}; e.formErr = null; e.pick = null;
+    e.sugg=[];privateSuggestionTurn++;e.tab = v; e.err = {}; e.formErr = null; e.pick = null;
     if (v === "expense" || v === "income" || v === "transfer") {
       e.type = v;
       if (v !== "transfer" && findCat(e.cat)?.kind !== v) { e.cat = null; e.lvl = null; }
@@ -600,10 +602,11 @@ actions({
   "e-copy"() { const id = E!.id!; openEntry({ id, copy: true }); toast("已複製，修改後儲存成新的一筆"); },
   sug(el) {
     const e = E!; const s = e.sugg[Number(el.dataset.i)]; if (!s) return;
+    if(IOS_PWA&&(!privateSuggestions()||!app.catalog||findCat(s.last_category_key)?.kind!==e.type||!app.catalog.accounts.some(a=>a.account_key===s.last_account_key&&a.group!=='credit_card')))return;
     e.m = s.merchant; e.sugg = [];
     if (s.last_category_key && findCat(s.last_category_key)) { const k = findCat(s.last_category_key)!.kind; if (k === "expense" || k === "income") { e.type = k; e.cat = s.last_category_key; if (e.tab !== "suggest") e.tab = k; e.lvl = k === "expense" && mainCat(e.cat)?.category_key !== e.cat ? mainCat(e.cat)?.category_key ?? null : null; } }
     if (s.last_account_key && accOpt(s.last_account_key)?.can_record) { e.acc = s.last_account_key; e.cur = accOpt(e.acc)!.currency; }
-    renderEntry();
+    renderEntry(!IOS_PWA);
   },
   async "queue-open"(el) { const k = el.dataset.id!.replace(/^q:/, ""); const it = (await queue.list()).find((x) => x.key === k); if (it) openFromQueue(it); },
   async "queue-drop"() { const e = E!; dialog("捨棄這筆待同步紀錄？", "<p style='margin:0'>還沒送到伺服器，捨棄後無法復原。</p>", "捨棄", async () => { await queue.remove(e.qkey!); closeSheet(); E = null; reload(); }, { danger: true }); },
@@ -619,6 +622,30 @@ function renderAmountHint() {
   const v = calc(e.amt, curInfo(cur).decimals);
   h.classList.toggle("bad", v === null); h.textContent = v === null ? "算式不完整" : "= " + fmt(v, cur);
 }
+
+let privateSuggestionTurn=0;
+function schedulePrivateSuggestions(draft:Entry,composing=false){
+  clearTimeout(sugT);const turn=++privateSuggestionTurn;draft.sugg=[];
+  const box=document.querySelector('#entry-page #sugg');if(box)box.replaceChildren();
+  if(composing||!privateSuggestions()||!app.online||draft.type==='transfer'||!draft.m.trim())return;
+  const q=draft.m.trim(),kind=draft.type;
+  sugT=setTimeout(async()=>{
+    try{
+      const data=await api.portalSuggestions(q,kind);
+      if(E!==draft||turn!==privateSuggestionTurn||E.m.trim()!==q||E.type!==kind||!privateSuggestions()||!app.online)return;
+      E.sugg=data.rows;
+      const target=document.querySelector('#entry-page #sugg');
+      if(target)target.innerHTML=data.rows.length?`<div class="sugg" role="listbox" aria-label="名稱建議">${data.rows.map((r,i)=>`<button type="button" data-a="sug" data-i="${i}" role="option"><span>${esc(r.merchant)}</span><span class="xs mu">套用名稱、最近帳戶與分類 · ${r.use_count} 次</span></button>`).join('')}</div>`:'';
+    }catch{/* Manual entry stays available; never replace typed text on failure. */}
+  },220);
+}
+export function privateEntryNetwork(){
+ if(!IOS_PWA||!E)return;
+ if(!app.online){privateSuggestionTurn++;clearTimeout(sugT);E.sugg=[];document.querySelector('#entry-page #sugg')?.replaceChildren();}
+ document.querySelectorAll<HTMLButtonElement>('#entry-page [data-a=entry-template-list],#entry-page [data-a=entry-template-save]').forEach(b=>b.disabled=!app.online||!!E?.busy);
+}
+document.addEventListener('compositionend',ev=>{if(IOS_PWA&&E&&(ev.target as HTMLElement).id==='e-m')schedulePrivateSuggestions(E);});
+
 document.addEventListener("input", (ev) => {
   const t = ev.target as HTMLInputElement; if (!E || !t.id?.startsWith("e-")) return;
   const e = E;
@@ -632,7 +659,7 @@ document.addEventListener("input", (ev) => {
   else if (t.id === "e-amtin") { e.amtIn = t.value.replace(/[^\d.]/g, ""); if (t.value !== e.amtIn) t.value = e.amtIn; }
   else if (t.id === "e-m") {
     e.m = t.value;
-    if (IOS_PWA) return;
+    if (IOS_PWA) {schedulePrivateSuggestions(e,(ev as InputEvent).isComposing);return;}
     clearTimeout(sugT);
     const q = t.value.trim();
     sugT = setTimeout(async () => {

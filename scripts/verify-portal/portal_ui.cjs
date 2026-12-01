@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {readFileSync, writeFileSync} = require('node:fs');
 const engines = require('playwright');
-const {origin, sibling, engine, phase, profile, credential, screens, pins, oldCache, drafts, latch, seed, playwright_version,v2,batch,daily,accounts:accountsBatch,bundled_chromium} = JSON.parse(readFileSync(0,'utf8'));
+const {origin, sibling, engine, phase, profile, credential, screens, pins, oldCache, drafts, latch, seed, playwright_version,v2,batch,daily,accounts:accountsBatch,searchBatch,efficiency,bundled_chromium} = JSON.parse(readFileSync(0,'utf8'));
 for (const u of [origin,sibling]) assert.match(u,/^https:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/);
 assert.notEqual(origin,sibling);
 assert(['1.55.1','1.65.1'].includes(playwright_version));
@@ -61,7 +61,7 @@ async function main() {
   const rail = page.getByRole('navigation',{name:'主導覽'});
   const row = title => region('已入帳').locator('[data-confirmed-id]').filter({has:page.getByText(title,{exact:true})});
   const form = page.locator('#ios-login');
-  const response = (method,path) => {const pending=page.waitForResponse(r => r.request().method()===method && new URL(r.url()).origin===origin && new URL(r.url()).pathname===api+path);pending.catch(()=>{});return pending;};
+  const response = (method,path) => {if(searchBatch&&method==='GET'&&path==='history')path='portal/search';const pending=page.waitForResponse(r => r.request().method()===method && new URL(r.url()).origin===origin && new URL(r.url()).pathname===api+path);pending.catch(()=>{});return pending;};
   const txResponse = () => response('POST','transactions');
   const txPosts = () => requests.filter(r => r.method()==='POST' && new URL(r.url()).pathname===api+'transactions');
   const show = async label => { await button(label).waitFor(); };
@@ -252,6 +252,200 @@ async function main() {
   };
   step = 'trusted HTTPS locked and static SW';
   await openDocument();
+  if(phase==='account-cleanup-batch'){
+    const {token}=await login();
+    const manager=async()=>{await bottom.getByRole('link',{name:'設定',exact:true}).click();await page.getByRole('link',{name:'帳戶管理',exact:true}).click();};
+    const tools=async()=>{await manager();const ack=response('GET','portal/account-operations');await page.getByRole('link',{name:'刪除／合併與復原',exact:true}).click();return (await envelope(await ack,200)).data;};
+    await tools();let f=page.locator('#account-cleanup-form');
+    const preview=async()=>{const ack=response('POST','portal/account-cleanup/preview');await f.getByRole('button',{name:'預覽整理',exact:true}).click();const p=(await envelope(await ack,200)).data;await page.getByRole('region',{name:'帳戶整理確認預覽',exact:true}).waitFor();return p;};
+    const confirm=async(name,label)=>{const form=page.locator('#account-cleanup-confirm-form');await form.getByLabel('完整輸入來源帳戶名稱以確認',{exact:true}).fill(name);const ack=response('POST','portal/account-cleanup/confirm');await form.getByRole('button',{name:label,exact:true}).click();return (await envelope(await ack,200)).data;};
+    const settled=async()=>page.waitForFunction(()=>{const field=document.querySelector('#cleanup-kind');return field&&!field.matches(':disabled');});
+    const restore=async(id,name)=>{let ack=response('POST','portal/account-cleanup/preview');await page.locator('[data-a=account-cleanup-restore][data-key="'+id+'"]').click();const p=(await envelope(await ack,200)).data;assert(p.can_confirm);await confirm(name,'確認復原整理');await page.getByText('帳戶整理已復原，原紀錄識別碼保留。',{exact:true}).waitFor();await settled();return p;};
+    step='empty account preview and exact typed confirmation';
+    await f.getByLabel('來源帳戶',{exact:true}).selectOption('CleanupEmpty');let p=await preview();assert(p.can_confirm&&p.transactions===0);
+    let form=page.locator('#account-cleanup-confirm-form');assert(await form.getByRole('button',{name:'確認刪除空帳戶',exact:true}).isDisabled());await form.getByLabel('完整輸入來源帳戶名稱以確認',{exact:true}).fill('wrong');assert(await form.getByRole('button',{name:'確認刪除空帳戶',exact:true}).isDisabled());
+    await shot('cleanup-empty-preview');step='lost cleanup acknowledgement and exact retry';
+    await form.getByLabel('完整輸入來源帳戶名稱以確認',{exact:true}).fill('合成整理空帳戶');await form.getByRole('button',{name:'確認刪除空帳戶',exact:true}).click();await button('重試原整理請求').waitFor();assert(await f.getByLabel('來源帳戶',{exact:true}).isDisabled());
+    let ack=response('POST','portal/account-cleanup/confirm'),listingAck=response('GET','portal/account-operations');await button('重試原整理請求').click();assert.equal((await envelope(await ack,200)).data.status,'duplicate');let listing=(await envelope(await listingAck,200)).data;
+    await page.getByText('已確認原請求結果，請以最新帳戶與整理清單為準。',{exact:true}).waitFor();await settled();assert.equal(await page.locator('#cleanup-source option[value=CleanupEmpty]').count(),0);
+    const retries=requests.filter(r=>r.method()==='POST'&&new URL(r.url()).pathname===api+'portal/account-cleanup/confirm');assert.equal(retries.length,2);assert.deepEqual(retries[0].postDataJSON(),retries[1].postDataJSON());
+    step='restore empty account requires its own preview and typed name';
+    const empty=listing.rows.find(r=>r.source==='CleanupEmpty');assert(empty);await restore(empty.id,'合成整理空帳戶');assert.equal(await page.locator('#cleanup-source option[value=CleanupEmpty]').count(),1);
+    step='merge ordinary entries preserves identifiers and is reversible';
+    f=page.locator('#account-cleanup-form');await f.getByLabel('操作方式',{exact:true}).selectOption('merge');await f.getByLabel('來源帳戶',{exact:true}).selectOption('CleanupSource');await f.getByLabel('合併目標',{exact:true}).selectOption('CleanupTarget');
+    p=await preview();assert(p.can_confirm&&p.transactions===2);const originalIds=p.rows.map(r=>r.id);await shot('cleanup-merge-preview');
+    listingAck=response('GET','portal/account-operations');await confirm('合成整理來源','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;await page.getByText('帳戶整理已完成，收支總額未改變。',{exact:true}).waitFor();await settled();assert.equal(await page.locator('#cleanup-source option[value=CleanupSource]').count(),0);
+    const merged=listing.rows.find(r=>r.source==='CleanupSource');assert(merged);const undo=await restore(merged.id,'合成整理來源');assert.deepEqual(undo.rows.map(r=>r.id),originalIds);assert.equal(await page.locator('#cleanup-source option[value=CleanupSource]').count(),1);
+    step='a second merge can be inspected but later changes block restoration';
+    f=page.locator('#account-cleanup-form');await f.getByLabel('來源帳戶',{exact:true}).selectOption('CleanupSource');await f.getByLabel('合併目標',{exact:true}).selectOption('CleanupTarget');p=await preview();assert.deepEqual(p.rows.map(r=>r.id),originalIds);
+    listingAck=response('GET','portal/account-operations');await confirm('合成整理來源','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;await page.getByText('帳戶整理已完成，收支總額未改變。',{exact:true}).waitFor();await settled();const second=listing.rows.find(r=>r.source==='CleanupSource');
+    await manager();await page.locator('[data-a=account-edit][data-key=CleanupTarget]').click();const accountForm=page.locator('#portal-account-form');await accountForm.getByLabel('帳戶名稱',{exact:true}).fill('合成整理目標已改');ack=response('POST','portal/accounts/update');await accountForm.getByRole('button',{name:'儲存帳戶',exact:true}).click();await envelope(await ack,200);await page.getByText('已儲存。帳戶選單及餘額已更新。',{exact:true}).waitFor();
+    listingAck=response('GET','portal/account-operations');await page.getByRole('link',{name:'刪除／合併與復原',exact:true}).click();await envelope(await listingAck,200);ack=response('POST','portal/account-cleanup/preview');await page.locator('[data-a=account-cleanup-restore][data-key="'+second.id+'"]').click();p=(await envelope(await ack,200)).data;assert(!p.can_confirm&&p.blockers.some(s=>s.includes('後續變更')));assert.equal(await page.locator('#account-cleanup-confirm-form').count(),0);await shot('cleanup-restore-blocked');
+    step='accounts with confirmed opening expose blockers instead of execution';
+    f=page.locator('#account-cleanup-form');await f.getByLabel('操作方式',{exact:true}).selectOption('empty');await f.getByLabel('來源帳戶',{exact:true}).selectOption('CleanupBlocked');p=await preview();assert(!p.can_confirm&&p.blockers.some(s=>s.includes('期初')));assert.equal(await page.locator('#account-cleanup-confirm-form').count(),0);
+    await setOffline(true);assert.equal(await page.locator('#account-cleanup-plan').count(),0);assert(await button('重新讀取帳戶').isDisabled());await setOffline(false);await page.locator('#account-cleanup-form').waitFor();assert.equal(txPosts().length,0);await privateStorage(token);await logout();await page.goto(origin+'/finance/settings/accounts/cleanup');await locked();
+    facts.account_cleanup_batch={empty_preview:true,typed_confirmation:true,lost_cleanup_ack_same_key:true,empty_restore:true,merge_preview:true,merge_preserves_ids:true,merge_restore:true,changed_restore_refused:true,blocked_dependencies:true,no_financial_rows:true,offline_disabled:true,logout_deep_link_locked:true};return finish();
+  }
+  if(phase==='account-tools-batch'){
+    const {token}=await login();
+    step='account tools route and unanchored balance query';
+    await bottom.getByRole('link',{name:'設定',exact:true}).click();let ack=response('GET','portal/accounts');await page.getByRole('link',{name:'帳戶管理',exact:true}).click();
+    const listing=(await envelope(await ack,200)).data;const wallet=listing.accounts.find(a=>a.name==='測試錢包');assert(wallet);
+    await page.getByRole('link',{name:'批次期初與帳戶工具',exact:true}).click();let f=page.locator('#account-tools-series');await f.waitFor();
+    const day=await f.getByLabel('結束日期',{exact:true}).inputValue(),past=new Date(day+'T12:00:00Z');past.setUTCDate(past.getUTCDate()-1);const previous=past.toISOString().slice(0,10);
+    await f.getByLabel('帳戶',{exact:true}).selectOption(wallet.id);await f.getByLabel('開始日期',{exact:true}).fill(previous);
+    ack=response('GET','portal/balance-series');await f.getByRole('button',{name:'查詢餘額走勢',exact:true}).click();let series=(await envelope(await ack,200)).data;
+    assert(series.points.every(p=>p.amount===null));assert.equal(series.change,null);
+    step='batch opening preview is explicit and preserves negative credit card amount';
+    f=page.locator('#account-tools-batch');
+    for(const [id,label,amount] of [[wallet.id,'測試錢包','1000'],['ToolsBank','合成工具銀行','2000'],['ToolsCard','合成工具信用卡','-500']]){
+      await f.getByRole('checkbox',{name:label,exact:true}).check();await f.getByLabel('期初日期｜'+label,{exact:true}).fill(day);await f.getByLabel('日初餘額｜'+label,{exact:true}).fill(amount);
+    }
+    ack=response('POST','portal/opening-batch/preview');await f.getByRole('button',{name:'預覽整批期初',exact:true}).click();const preview=(await envelope(await ack,200)).data;
+    assert.equal(preview.rows.length,3);assert.equal(preview.rows.find(r=>r.id==='ToolsCard').after,'-500');assert.equal(preview.rows.find(r=>r.id==='ToolsBank').before,null);
+    assert.equal(requests.filter(r=>r.method()==='POST'&&new URL(r.url()).pathname===api+'portal/opening-batch/confirm').length,0);
+    await page.getByRole('region',{name:'批次期初影響預覽',exact:true}).waitFor();await shot('tools-batch-preview');
+    step='committed batch response loss retries the same request exactly once';
+    await button('確認整批設定期初').click();await button('重試原批次請求').waitFor();assert(await f.getByLabel('日初餘額｜合成工具銀行',{exact:true}).isDisabled());
+    ack=response('POST','portal/opening-batch/confirm');await button('重試原批次請求').click();assert.equal((await envelope(await ack,200)).data.status,'duplicate');
+    await page.getByText('批次期初已儲存；沒有新增收入或支出。',{exact:true}).waitFor();
+    const confirms=requests.filter(r=>r.method()==='POST'&&new URL(r.url()).pathname===api+'portal/opening-batch/confirm');assert.equal(confirms.length,2);assert.deepEqual(confirms[0].postDataJSON(),confirms[1].postDataJSON());
+    step='range chart keeps preopening day unknown and negative credit balance signed';
+    f=page.locator('#account-tools-series');await f.getByLabel('帳戶',{exact:true}).selectOption('ToolsBank');await f.getByLabel('開始日期',{exact:true}).fill(previous);
+    ack=response('GET','portal/balance-series');await f.getByRole('button',{name:'查詢餘額走勢',exact:true}).click();series=(await envelope(await ack,200)).data;assert.deepEqual(series.points.map(p=>p.amount),[null,'2000']);
+    await page.locator('#account-tools-series-result svg').waitFor();assert.equal(await page.locator('#account-tools-series-result svg circle').count(),1);
+    await f.getByLabel('帳戶',{exact:true}).selectOption('ToolsCard');await f.getByLabel('開始日期',{exact:true}).fill(day);
+    ack=response('GET','portal/balance-series');await f.getByRole('button',{name:'查詢餘額走勢',exact:true}).click();series=(await envelope(await ack,200)).data;assert.equal(series.points[0].amount,'-500');
+    await page.locator('#account-tools-series-result p.sm').filter({hasText:/−NT\$ 500/}).waitFor();await page.locator('#account-tools-series-result').scrollIntoViewIfNeeded();await shot('tools-negative-balance');
+    await page.setViewportSize({width:1280,height:900});await shot('tools-desktop');await page.setViewportSize({width:390,height:844});
+    step='impact assessment exposes dependencies with no execution';
+    f=page.locator('#account-tools-impact');await f.getByLabel('來源帳戶',{exact:true}).selectOption(wallet.id);await f.getByLabel('合併目標（選填）',{exact:true}).selectOption('ToolsBank');
+    ack=response('POST','portal/accounts/impact');await f.getByRole('button',{name:'預覽整理影響',exact:true}).click();const impact=(await envelope(await ack,200)).data;
+    assert.equal(impact.execution_available,false);assert.equal(impact.counts.transactions,1);assert(impact.empty_delete_blockers.length>0);assert(impact.merge_blockers.length>0);
+    await page.locator('#account-tools-impact-result').waitFor();await shot('tools-impact');assert.equal(txPosts().length,0);
+    step='editing batch inputs invalidates old preview and offline clears reads';
+    f=page.locator('#account-tools-batch');await f.getByRole('checkbox',{name:'合成工具銀行',exact:true}).check();await f.getByLabel('日初餘額｜合成工具銀行',{exact:true}).fill('2100');
+    ack=response('POST','portal/opening-batch/preview');await f.getByRole('button',{name:'預覽整批期初',exact:true}).click();await envelope(await ack,200);await button('確認整批設定期初').waitFor();
+    await f.getByLabel('日初餘額｜合成工具銀行',{exact:true}).fill('2200');assert.equal(await button('確認整批設定期初').count(),0);
+    await setOffline(true);assert.equal(await page.locator('#account-tools-series-result,#account-tools-impact-result,#account-tools-preview').count(),0);assert(await button('重新讀取帳戶').isDisabled());await setOffline(false);
+    await page.locator('#account-tools-series').waitFor();await privateStorage(token);await logout();
+    await page.goto(origin+'/finance/settings/accounts/tools');await locked();
+    facts.account_tools_batch={range_query:true,unknown_anchor:true,negative_balance:true,chart_unknown_gap:true,batch_preview:true,explicit_confirm:true,lost_batch_ack_same_key:true,input_invalidates_preview:true,impact_readonly:true,offline_disabled:true,logout_deep_link_locked:true,no_financial_rows:true};return finish();
+  }
+  if(phase==='efficiency-batch'){
+    const {token}=await login();
+    step='live name suggestions keep typed draft and explicitly apply recent choices';
+    await button('新增記錄').click();let entry=page.locator('#entry-page');
+    await entry.getByRole('button',{name:'測試餐飲',exact:true}).click();await entry.getByLabel('金額',{exact:true}).fill('9.50');
+    const suggestion=response('GET','portal/suggestions');await entry.getByLabel('名稱（選填）',{exact:true}).fill('合成常用');
+    const names=(await envelope(await suggestion,200)).data.rows;assert.equal(names[0].merchant,'合成常用早餐');assert.equal(names[0].use_count,2);
+    await entry.getByRole('option').filter({hasText:'合成常用早餐'}).click();
+    assert.equal(await entry.getByLabel('名稱（選填）',{exact:true}).inputValue(),'合成常用早餐');assert.equal(await entry.getByLabel('金額',{exact:true}).inputValue(),'9.50');
+    await entry.locator('#e-note').fill('合成範本備註');
+    const currentDate=await entry.locator('#e-d').inputValue(),past=new Date(currentDate+'T12:00:00Z');past.setUTCDate(past.getUTCDate()-1);const previousDate=past.toISOString().slice(0,10);await entry.locator('#e-d').fill(previousDate);
+    step='save template lost acknowledgement and exact same-key retry without ledger write';
+    await entry.getByRole('button',{name:'將表單存成範本',exact:true}).click();let f=page.locator('#portal-template-form');
+    await f.getByLabel('範本名稱',{exact:true}).fill('合成早餐範本');await f.getByRole('button',{name:'儲存範本',exact:true}).click();
+    await button('重試原範本請求').waitFor();let ack=response('POST','portal/templates/create');await button('重試原範本請求').click();assert.equal((await envelope(await ack,200)).data.status,'duplicate');
+    await page.getByText('範本已儲存；沒有新增或修改帳務。',{exact:true}).waitFor();
+    const creates=requests.filter(r=>r.method()==='POST'&&new URL(r.url()).pathname===api+'portal/templates/create');assert.equal(creates.length,2);assert.deepEqual(creates[0].postDataJSON(),creates[1].postDataJSON());assert(!('occurred_at' in creates[0].postDataJSON().template)&&!('idempotency_key' in creates[0].postDataJSON().template));
+    assert.equal(txPosts().length,0);await button('返回原記帳表單').click();entry=page.locator('#entry-page');assert.equal(await entry.getByLabel('金額',{exact:true}).inputValue(),'9.50');assert.equal(await entry.locator('#e-note').inputValue(),'合成範本備註');assert.equal(await entry.locator('#e-d').inputValue(),previousDate);
+    await entry.getByRole('button',{name:'常用範本',exact:true}).click();await page.locator('[data-a=template-use]').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-a=template-use]').disabled);
+    await page.locator('[data-a=template-use]').click();entry=page.locator('#entry-page');await entry.getByRole('button',{name:'常用範本',exact:true}).waitFor();
+    assert.equal(await entry.getByLabel('金額',{exact:true}).inputValue(),'9.5');assert.equal(await entry.locator('#e-d').inputValue(),currentDate);assert.equal(await entry.getByLabel('名稱（選填）',{exact:true}).inputValue(),'合成常用早餐');assert.equal(txPosts().length,0);
+    step='applied template keeps ordinary offline queue and requires explicit save';
+    await setOffline(true);await entry.getByRole('button',{name:'儲存支出',exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector('#entry-page'));let queued=await getQueue();assert.equal(queued.length,1);const draft=queued[0];assert.equal(draft.body.amount,'9.5');
+    ack=txResponse();await setOffline(false);const created=(await envelope(await ack,200)).data.transaction;assert.equal(created.amount.amount,'9.5');assert.equal(txPosts()[0].postDataJSON().idempotency_key,draft.key);
+    const manager=async()=>{await bottom.getByRole('link',{name:'設定',exact:true}).click();const r=response('GET','portal/templates');await page.getByRole('link',{name:'常用記帳範本',exact:true}).click();return (await envelope(await r,200)).data;};
+    let list=await manager();assert.equal(list.rows.length,1);await logout();await login();list=await manager();await page.getByText('合成早餐範本',{exact:true}).waitFor();
+    step='template persists across sessions and can change to an open amount';
+    await page.locator('[data-a=template-edit]').click();f=page.locator('#portal-template-form');await f.getByLabel('範本名稱',{exact:true}).fill('合成彈性早餐');await f.getByLabel('固定金額（留空則每次輸入）',{exact:true}).fill('');
+    ack=response('POST','portal/templates/update');await f.getByRole('button',{name:'儲存範本',exact:true}).click();await envelope(await ack,200);await page.getByText('範本已儲存；沒有新增或修改帳務。',{exact:true}).waitFor();await shot('templates-manager');
+    await page.locator('[data-a=template-use]').click();entry=page.locator('#entry-page');await entry.getByRole('button',{name:'常用範本',exact:true}).waitFor();assert.equal(await entry.getByLabel('金額',{exact:true}).inputValue(),'');
+    await entry.getByRole('button',{name:'常用範本',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('[data-a=template-delete]').disabled);
+    page.once('dialog',d=>d.accept());ack=response('POST','portal/templates/delete');await page.locator('[data-a=template-delete]').click();await envelope(await ack,200);await page.getByText('還沒有範本，可從這裡新增，或將記帳表單／紀錄存成範本。',{exact:true}).waitFor();
+    await setOffline(true);assert(await button('新增範本').isDisabled());await setOffline(false);assert.equal(txPosts().length,1);
+    await privateStorage(null);await logout();assert.equal(await page.locator('#portal-template-form').count(),0);
+    facts.efficiency_batch={suggestions:true,explicit_suggestion_apply:true,template_create:true,lost_template_ack_same_key:true,draft_return:true,apply_before_save:true,offline_template_entry:true,session_persistence:true,template_update:true,open_amount:true,template_delete:true,offline_management_disabled:true};return finish();
+  }
+  if(phase==='search-batch'){
+    step='complete-query search and CSV before loading further pages';
+    const {token}=await login();
+    await button('查詢較早紀錄').click();
+    await region('歷史收支').getByRole('button',{name:'匯出篩選結果 CSV'}).waitFor();
+    await page.waitForFunction(()=>!document.querySelector('#ios-history-search button').disabled);
+    let filters=page.locator('#ios-history-search');
+    const today=await page.evaluate(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
+    const from=new Date(today+'T12:00:00Z');from.setUTCDate(from.getUTCDate()-3);
+    await filters.getByLabel('開始日期',{exact:true}).fill(from.toISOString().slice(0,10));
+    await filters.getByLabel('結束日期',{exact:true}).fill(today);
+    await filters.getByLabel('搜尋名稱／備註').fill('合成查詢');
+    let ack=response('GET','portal/search');await filters.getByRole('button',{name:'查詢',exact:true}).click();
+    let data=(await envelope(await ack,200)).data;
+    assert.equal(data.summary.count,32);assert.equal(data.summary.expense,'528');assert.equal(data.rows.length,25);
+    await region('篩選結果合計').getByText('全部符合條件共 32 筆 · 已載入 25 筆',{exact:true}).waitFor();
+    const checkOrder=async rows=>{
+      const expected=rows.map(t=>String(t.id));
+      await page.waitForFunction(ids=>JSON.stringify([...document.querySelectorAll('.ios-history [data-confirmed-id]')].map(el=>el.dataset.confirmedId))===JSON.stringify(ids),expected);
+    };
+    await checkOrder(data.rows);
+    assert.match(await region('篩選結果合計').innerText(),/收支結餘 −528(?:\.00)?/);
+
+    const downloadWaiting=page.waitForEvent('download');ack=response('GET','portal/export');
+    await button('匯出篩選結果 CSV').click();
+    const exported=(await envelope(await ack,200)).data;
+    const download=await downloadWaiting;assert.equal(download.suggestedFilename(),exported.filename);
+    const bytes=readFileSync(await download.path());assert(bytes.subarray(0,3).equals(Buffer.from([239,187,191])));
+    assert.equal(exported.summary.count,32);assert.equal(bytes.toString('utf8'),exported.csv);
+    const parsed=require('node:child_process').spawnSync('/fixture/python/bin/python3.14',['-IBS','-c',
+      "import csv,io,json,sys; rows=list(csv.reader(io.StringIO(sys.stdin.read().removeprefix('\\ufeff')))); print(json.dumps({'count':len(rows)-1,'width':all(len(r)==13 for r in rows),'chinese':all('合成查詢' in r[8] and '中文查詢與匯出' in r[9] for r in rows[1:])}))"],{input:bytes,encoding:'utf8'});
+    assert.equal(parsed.status,0);assert.deepEqual(JSON.parse(parsed.stdout),{count:32,width:true,chinese:true});
+    let ordered=data.rows;
+    ack=response('GET','portal/search');await button('載入更多歷史紀錄').click();
+    data=(await envelope(await ack,200)).data;ordered=[...ordered,...data.rows];await checkOrder(ordered);
+
+    filters=page.locator('#ios-history-search');
+    await filters.getByLabel('最低金額').fill('10');await filters.getByLabel('最高金額').fill('20');
+    await filters.getByLabel('排序',{exact:true}).selectOption('amount_asc');
+    ack=response('GET','portal/search');await filters.getByRole('button',{name:'查詢',exact:true}).click();
+    data=(await envelope(await ack,200)).data;assert.equal(data.summary.count,11);assert.equal(data.summary.expense,'165');
+    assert.equal(data.rows[0].amount.amount,'10');assert.equal(data.rows[10].amount.amount,'20');
+    await checkOrder(data.rows);
+    for(const sort of ['oldest','newest','amount_desc','amount_asc']){
+      filters=page.locator('#ios-history-search');await filters.getByLabel('排序',{exact:true}).selectOption(sort);
+      ack=response('GET','portal/search');await filters.getByRole('button',{name:'查詢',exact:true}).click();
+      data=(await envelope(await ack,200)).data;
+      assert.equal(data.summary.count,11);assert(new Set(data.rows.map(t=>t.date)).size>1);
+      const values=data.rows.map(t=>sort.startsWith('amount')?Number(t.amount.amount):Date.parse(t.occurred_at));
+      assert.deepEqual(values,[...values].sort((a,b)=>['newest','amount_desc'].includes(sort)?b-a:a-b));
+      await checkOrder(data.rows);
+      assert.match(await region('篩選結果合計').innerText(),/收支結餘 −165(?:\.00)?/);
+    }
+    // Amount ordering can interleave dates on both sides of the page boundary.
+    filters=page.locator('#ios-history-search');await filters.getByLabel('最低金額').fill('');await filters.getByLabel('最高金額').fill('');
+    await filters.getByLabel('排序',{exact:true}).selectOption('amount_desc');
+    ack=response('GET','portal/search');await filters.getByRole('button',{name:'查詢',exact:true}).click();data=(await envelope(await ack,200)).data;
+    ordered=data.rows;await checkOrder(ordered);
+    ack=response('GET','portal/search');await button('載入更多歷史紀錄').click();data=(await envelope(await ack,200)).data;
+    ordered=[...ordered,...data.rows];await checkOrder(ordered);assert.deepEqual(ordered.map(t=>Number(t.amount.amount)),Array.from({length:32},(_,i)=>32-i));
+    await shot('search-filters');
+    step='report category drilldown uses complete read-only report scope';
+    const reportAck=response('GET','portal/report');await bottom.getByRole('link',{name:'報表',exact:true}).click();
+    const report=(await envelope(await reportAck,200)).data;
+    const category=report.categories.find(c=>c.category_key==='food');assert(category);
+    ack=response('GET','portal/search');await page.locator('[data-a=report-drilldown][data-category=food]').click();
+    data=(await envelope(await ack,200)).data;
+    assert.equal(data.coverage.scope,'recorded-non-investment-income-expenses');assert.equal(data.summary.expense,category.amount);
+    await page.getByRole('list',{name:'報表唯讀明細'}).waitFor();
+    assert.equal(await page.locator('.ios-history [data-confirmed-id]').count(),0);
+    await shot('report-drilldown');
+    await setOffline(true);assert(await button('匯出篩選結果 CSV').isDisabled());await setOffline(false);
+    assert.equal(txPosts().length,0);await privateStorage(token);await logout();
+    assert.equal(await page.locator('.ios-history').count(),0);
+    facts.search_batch={whole_query_totals:true,export_all_pages:true,utf8_csv:true,filters:true,sort:true,cross_day_dom_sort:true,sorted_page_append:true,negative_net:true,csv_download_parsed:true,report_drilldown:true,read_only_details:true,offline_export_disabled:true,relocked:true};
+    return finish();
+  }
   if(phase==='accounts-batch'){
     const {token}=await login();
     const saved=async()=>page.getByText('已儲存。帳戶選單及餘額已更新。',{exact:true}).waitFor();
@@ -610,7 +804,7 @@ async function main() {
       await button('載入更多歷史紀錄').click();
       const pageData = (await envelope(await ack,200)).data;
       assert.equal(pageData.coverage.scope,v2 ? 'supported-twd-owner-transactions' : 'supported-twd-cash-expenses');
-      assert.equal(pageData.coverage.complete,expected===65);
+      assert.equal(pageData.coverage.complete,searchBatch?true:expected===65);
       await page.waitForFunction(n=>document.querySelectorAll('.ios-history [data-confirmed-id]').length===n,expected);
     }
     const ids = await loaded().evaluateAll(els=>els.map(el=>el.dataset.confirmedId));

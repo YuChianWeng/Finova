@@ -162,3 +162,19 @@ html.standalone:has(.ios-private) { overscroll-behavior-y: contain; }
 .portal-edit .portal-tag-option{display:inline-flex;align-items:center;gap:6px;margin:8px 16px 8px 0}.portal-edit fieldset{border:1px solid var(--ln);border-radius:12px;padding:12px;min-width:0}.portal-edit legend{padding:0 6px}
 
 #portal-account-form fieldset,#portal-balance-form fieldset{display:grid;gap:12px;min-width:0;border:1px solid var(--ln);border-radius:12px;padding:16px;margin:20px 0}#portal-account-form .in,#portal-balance-form .in{width:100%;min-width:0;font-size:16px}#portal-account-form label,#portal-balance-form label{font-size:14px}#portal-balance-form input[type=datetime-local]{max-width:100%}.portal-preview{padding:16px;border:1px solid var(--ln);border-radius:12px;margin-top:20px}.portal-reconcile{padding:14px 0;border-bottom:1px solid var(--ln)}.portal-reconcile p{overflow-wrap:anywhere}.portal-table-wrap table{width:100%;border-collapse:collapse}.portal-table-wrap td,.portal-table-wrap th{padding:9px;text-align:left;border-bottom:1px solid var(--ln)}
+
+.ios-history-filters .search-field { display:grid; gap:5px; min-width:0; }
+.ios-history-filters > p { grid-column:1 / -1; }
+
+/* Owner account tools keep batch inputs readable on phones and desktops. */
+.account-balance-chart{width:100%;height:auto;max-height:300px;margin:12px 0;overflow:visible}
+.account-tools-openings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin-bottom:16px}
+.account-tools-opening{padding:14px;border:1px solid var(--line, #8884);border-radius:12px}
+.account-tools-opening>label:first-child{font-weight:600;display:block;margin-bottom:8px}
+.account-tools-opening input[type=checkbox]{width:auto;margin-right:6px}
+#account-tools-preview td{white-space:nowrap}
+
+#account-tools-series fieldset,#account-tools-batch fieldset,#account-tools-impact fieldset{border:0;padding:0;min-width:0}
+#account-tools-series .in,#account-tools-impact .in,.account-tools-opening .in{margin:6px 0 14px}
+#account-cleanup-form fieldset,#account-cleanup-confirm-form fieldset{border:0;padding:0;min-width:0}
+#account-cleanup-form .in,#account-cleanup-confirm-form .in{margin:6px 0 14px}

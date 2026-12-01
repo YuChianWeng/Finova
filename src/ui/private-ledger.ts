@@ -96,8 +96,18 @@ export function cashRow(t: Transaction) {
     <span class="tx-r"><span class="amt ${t.direction === 'in' ? 'in' : 'out'}">${outflow(t)}</span><span class="pill">${esc(t.account.name)}</span></span>${ic("chev-r", "s ios-row-arrow")}
   </button></div>`;
 }
-export function cashGroups(rows: readonly Transaction[], label = '近期紀錄') {
-  return groupDates(rows).map(([day, tx]) => `<section class="ios-day-group"><h3 class="gh"><time datetime="${esc(day)}">${esc(day)} · 週${wd(day)}</time><span>${tx.length} 筆${esc(label)}</span></h3>${tx.map(cashRow).join("")}</section>`).join("");
+export function cashGroups(rows: readonly Transaction[], label = '近期紀錄', preserveOrder = false) {
+  // Search results are already sorted and paginated by the server. Group only
+  // consecutive dates so amount sorting can revisit a date without moving rows.
+  const groups: [string, Transaction[]][] = [];
+  if (preserveOrder) {
+    for (const row of rows) {
+      const last = groups[groups.length - 1];
+      if (last?.[0] === row.date) last[1].push(row);
+      else groups.push([row.date, [row]]);
+    }
+  }
+  return (preserveOrder ? groups : groupDates(rows)).map(([day, tx]) => `<section class="ios-day-group"><h3 class="gh"><time datetime="${esc(day)}">${esc(day)} · 週${wd(day)}</time><span>${tx.length} 筆${esc(label)}</span></h3>${tx.map(cashRow).join("")}</section>`).join("");
 }
 export function cashDetail(t: Transaction, mutable = false) {
   const date = splitDT(t.occurred_at);

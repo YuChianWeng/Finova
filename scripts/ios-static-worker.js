@@ -1,6 +1,6 @@
 /* App shell only. Generated FILES and SHELL_CACHE prefix this file. */
 const SCOPE = '/finance/';
-const NAV = new Set([SCOPE, `${SCOPE}new`, `${SCOPE}accounts`, `${SCOPE}transactions`, `${SCOPE}reports`, `${SCOPE}settings`, `${SCOPE}settings/trash`, `${SCOPE}settings/categories`, `${SCOPE}settings/tags`, `${SCOPE}settings/accounts`, `${SCOPE}settings/accounts/opening`, `${SCOPE}reconcile`]);
+const NAV = new Set([SCOPE, `${SCOPE}new`, `${SCOPE}accounts`, `${SCOPE}transactions`, `${SCOPE}reports`, `${SCOPE}settings`, `${SCOPE}settings/trash`, `${SCOPE}settings/categories`, `${SCOPE}settings/tags`, `${SCOPE}settings/templates`, `${SCOPE}settings/accounts`, `${SCOPE}settings/accounts/opening`, `${SCOPE}settings/accounts/tools`, `${SCOPE}settings/accounts/cleanup`, `${SCOPE}reconcile`]);
 const DOC = `${SCOPE}index.html`;
 let cleanup;
 function cleanOldCaches() {

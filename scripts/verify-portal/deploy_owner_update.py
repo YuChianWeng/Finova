@@ -56,6 +56,82 @@ def verify_portal(runtime,writes):
         assert code==401 and json.loads(body)['error']['code']=='AUTH_EXPIRED'
         assert headers['cache-control']=='private, no-store'
 
+    if (runtime/'finova_v2/search.py').is_file():
+        for name in ('search','export'):
+            code,headers,body=old.probe('/api/ledger/portal/'+name+'?from=2026-11-01&to=2026-11-30')
+            assert code==401 and json.loads(body)['error']['code']=='AUTH_EXPIRED'
+            assert headers['cache-control']=='private, no-store'
+
+
+    if (runtime/'finova_bridge/templates.py').is_file():
+        code,_,body=old.probe('/finance/settings/templates')
+        assert code==200 and body==(runtime/'dist-ios-pwa/index.html').read_bytes()
+        for path in ('templates','suggestions?q=fixture&type=expense&limit=5'):
+            code,headers,body=old.probe('/api/ledger/portal/'+path)
+            assert code==401 and json.loads(body)['error']['code']=='AUTH_EXPIRED'
+            assert headers['cache-control']=='private, no-store'
+
+
+    if (runtime/'finova_bridge/account_tools.py').is_file():
+        code,_,body=old.probe('/finance/settings/accounts/tools')
+        assert code==200 and body==(runtime/'dist-ios-pwa/index.html').read_bytes()
+        for path,method in (('balance-series?account=fixture&from=2026-11-01&to=2026-11-30','GET'),('opening-batch/preview','POST'),('opening-batch/confirm','POST'),('accounts/impact','POST')):
+            code,headers,body=old.probe('/api/ledger/portal/'+path,method)
+            # Anonymous POSTs lack the mandatory origin/CSRF envelope and
+            # must be rejected before authentication or body/DB access.
+            assert code==(401 if method=='GET' else 403)
+            assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
+            assert headers['cache-control']=='private, no-store'
+
+
+    if (runtime/'finova_bridge/account_cleanup.py').is_file():
+        code,_,body=old.probe('/finance/settings/accounts/cleanup')
+        assert code==200 and body==(runtime/'dist-ios-pwa/index.html').read_bytes()
+        code,headers,body=old.probe('/api/ledger/portal/account-operations')
+        assert code==401 and json.loads(body)['error']['code']=='AUTH_EXPIRED'
+        assert headers['cache-control']=='private, no-store'
+        for action in ('preview','confirm'):
+            code,headers,body=old.probe('/api/ledger/portal/account-cleanup/'+action,'POST')
+            assert code==403 and json.loads(body)['error']['code']=='FORBIDDEN'
+            assert headers['cache-control']=='private, no-store'
+
+
+def verify_search_proof(runtime,proof):
+    if not (runtime/'finova_v2/search.py').is_file():return
+    assert proof['core_tests']>=353 and proof['unit_tests']>=58
+    for engine in ('chromium','webkit'):
+        evidence=proof['engines'][engine]
+        assert evidence['phases']>=19 and evidence['search_batch']
+        assert evidence['export_all_pages'] and evidence['report_drilldown'] and evidence['search_ledger_unchanged']
+        assert all(evidence[k] for k in ('cross_day_dom_sort','sorted_page_append','negative_net','csv_download_parsed'))
+
+
+def verify_efficiency_proof(runtime,proof):
+    if not (runtime/'finova_bridge/templates.py').is_file():return
+    assert proof['core_tests']>=385 and proof['unit_tests']>=62
+    for engine in ('chromium','webkit'):
+        evidence=proof['engines'][engine]
+        assert evidence['phases']>=20 and evidence['efficiency_batch']
+        assert all(evidence[k] for k in ('suggestions','template_create','lost_template_ack_same_key','apply_before_save','offline_template_entry','session_persistence','template_update','open_amount','template_delete'))
+
+
+def verify_account_tools_proof(runtime,proof):
+    if not (runtime/'finova_bridge/account_tools.py').is_file():return
+    assert proof['core_tests']>=421 and proof['unit_tests']>=69
+    for engine in ('chromium','webkit'):
+        evidence=proof['engines'][engine]
+        assert evidence['phases']>=21 and evidence['account_tools_batch']
+        assert all(evidence[k] for k in ('range_query','unknown_anchor','negative_balance','chart_unknown_gap','batch_preview','explicit_confirm','lost_batch_ack_same_key','input_invalidates_preview','impact_readonly','offline_disabled','logout_deep_link_locked','no_financial_rows'))
+
+
+def verify_cleanup_proof(runtime,proof):
+    if not (runtime/'finova_bridge/account_cleanup.py').is_file():return
+    assert proof['core_tests']>=458 and proof['unit_tests']>=79
+    for engine in ('chromium','webkit'):
+        evidence=proof['engines'][engine]
+        assert evidence['phases']>=22 and evidence['account_cleanup_batch']
+        assert all(evidence[k] for k in ('empty_preview','typed_confirmation','lost_cleanup_ack_same_key','empty_restore','merge_preview','merge_preserves_ids','merge_restore','changed_restore_refused','blocked_dependencies','no_financial_rows','offline_disabled','logout_deep_link_locked'))
+
 
 def main():
     p=ArgumentParser(description=__doc__,allow_abbrev=False)
@@ -98,6 +174,10 @@ def main():
             assert proof['unit_tests']>=44 and proof['core_tests']>=323
             assert evidence['phases']>=18 and evidence['accounts_batch']
             assert evidence['opening_preview'] and evidence['reconcile_adjustment'] and evidence['lost_account_ack_same_key']
+    verify_search_proof(runtime,proof)
+    verify_efficiency_proof(runtime,proof)
+    verify_account_tools_proof(runtime,proof)
+    verify_cleanup_proof(runtime,proof)
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     receipt=root/'.finova-integration'/('activation-owner-update-'+stamp);receipt.mkdir(mode=0o700)
     (receipt/'route-before.json').write_text(json.dumps(route,sort_keys=True))
