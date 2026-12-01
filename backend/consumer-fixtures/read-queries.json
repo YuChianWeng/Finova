@@ -1,0 +1,95 @@
+{
+  "source_sha256": {
+    "wealth-dashboard/finance-queries.ts": "0ba93d55701e854f0413f0346056e5abf2d9e9aee6b97f163817b0abb1444f17",
+    "personal-mcp/finance_query.py": "ae47d051501c04a7e604cf2720ace2b0b4e4b3549cd13e68040716a603e31e77",
+    "legacy-cli/finance_add.py": "a7b129377c02f9862f49270f52134aa3c80be94617467bd9c1abe6499fdbb91b"
+  },
+  "queries": [
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getMonthlyTotals",
+      "sql": "\n    \nWITH investment_accounts AS (\n  SELECT account_key FROM accounts WHERE bucket = 'investment'\n)\n\n    SELECT\n      COALESCE(SUM(CASE WHEN t.transaction_type = 'income' THEN t.amount ELSE 0 END), 0) AS total_income,\n      COALESCE(SUM(CASE WHEN t.transaction_type = 'expense' THEN t.amount ELSE 0 END), 0) AS total_expense\n    FROM transactions t\n    WHERE strftime('%Y-%m', t.date) = ?\n    \n  AND t.account_key NOT IN (SELECT account_key FROM investment_accounts)\n\n  ",
+      "params": [
+        "2023-05"
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getCategoryBreakdown",
+      "sql": "\n    \nWITH investment_accounts AS (\n  SELECT account_key FROM accounts WHERE bucket = 'investment'\n)\n\n    SELECT\n      t.category_key,\n      COALESCE(c.display_name, t.category_key) AS display_name,\n      SUM(t.amount) AS total_amount\n    FROM transactions t\n    LEFT JOIN categories c ON c.category_key = t.category_key\n    WHERE strftime('%Y-%m', t.date) = ?\n      AND t.transaction_type = 'expense'\n      \n  AND t.account_key NOT IN (SELECT account_key FROM investment_accounts)\n\n    GROUP BY t.category_key\n    ORDER BY total_amount DESC\n  ",
+      "params": [
+        "2023-05"
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getAccountBreakdown",
+      "sql": "\n    \nWITH investment_accounts AS (\n  SELECT account_key FROM accounts WHERE bucket = 'investment'\n)\n\n    SELECT\n      t.account_key,\n      COALESCE(a.display_name, t.account_key) AS display_name,\n      SUM(t.amount) AS total_amount\n    FROM transactions t\n    LEFT JOIN accounts a ON a.account_key = t.account_key\n    WHERE strftime('%Y-%m', t.date) = ?\n      AND t.transaction_type = 'expense'\n      \n  AND t.account_key NOT IN (SELECT account_key FROM investment_accounts)\n\n    GROUP BY t.account_key\n    ORDER BY total_amount DESC\n  ",
+      "params": [
+        "2023-05"
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getTransactionsPage",
+      "sql": "\n    \nWITH investment_accounts AS (\n  SELECT account_key FROM accounts WHERE bucket = 'investment'\n)\n\n    SELECT\n      t.id,\n      t.date,\n      t.transaction_type,\n      t.account_key,\n      a.display_name AS account_display_name,\n      a.bucket AS account_bucket,\n      t.category_key,\n      COALESCE(c.display_name, t.category_key) AS category_display_name,\n      t.amount,\n      t.currency,\n      t.merchant,\n      t.note,\n      COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, ''), COALESCE(c.display_name, t.category_key)) AS item_label\n    FROM transactions t\n    LEFT JOIN accounts a ON a.account_key = t.account_key\n    LEFT JOIN categories c ON c.category_key = t.category_key\n    WHERE strftime('%Y-%m', t.date) = ?\n      \n  AND t.account_key NOT IN (SELECT account_key FROM investment_accounts)\n\n    ORDER BY t.date DESC, t.id DESC\n    LIMIT ? OFFSET ?\n  ",
+      "params": [
+        "2023-05",
+        100,
+        0
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getTransactionsCount",
+      "sql": "\n    \nWITH investment_accounts AS (\n  SELECT account_key FROM accounts WHERE bucket = 'investment'\n)\n\n    SELECT COUNT(*) AS cnt\n    FROM transactions t\n    WHERE strftime('%Y-%m', t.date) = ?\n      \n  AND t.account_key NOT IN (SELECT account_key FROM investment_accounts)\n\n  ",
+      "params": [
+        "2023-05"
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getBalanceSnapshots",
+      "sql": "\n    SELECT\n      snapshot_date,\n      balance,\n      currency\n    FROM balance_snapshots\n    WHERE account_key = ?\n      AND snapshot_date >= ?\n    ORDER BY snapshot_date ASC\n  ",
+      "params": [
+        "TestWallet",
+        "2023-01-01"
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getAccountsList",
+      "sql": "\n    SELECT\n      a.account_key,\n      a.display_name,\n      a.currency,\n      a.account_type,\n      a.is_active,\n      a.is_debt,\n      a.bucket,\n      (\n        SELECT bs.balance\n        FROM balance_snapshots bs\n        WHERE bs.account_key = a.account_key\n        ORDER BY bs.snapshot_date DESC, bs.snapshot_time DESC\n        LIMIT 1\n      ) AS current_balance\n    FROM accounts a\n    WHERE a.is_active = 1\n    ORDER BY a.bucket, a.display_name\n  ",
+      "params": []
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getAvailableMonths",
+      "sql": "\n    SELECT DISTINCT strftime('%Y-%m', date) AS month\n    FROM transactions\n    ORDER BY month DESC\n    LIMIT ?\n  ",
+      "params": [
+        12
+      ]
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getLoansSummary",
+      "sql": "\n    SELECT\n      l.loan_key,\n      l.display_name,\n      l.principal_original,\n      l.principal_current,\n      l.annual_interest_rate,\n      ROUND(l.principal_current * l.annual_interest_rate / 12.0, 2) AS monthly_interest_total\n    FROM loans l\n    WHERE l.status = 'active'\n    ORDER BY l.display_name\n  ",
+      "params": []
+    },
+    {
+      "consumer": "wealth-dashboard",
+      "name": "getFinanceSettlements",
+      "sql": "\n    SELECT\n      t.idempotency_key,\n      t.note\n    FROM transactions t\n    WHERE t.transaction_type = 'investment_settlement'\n      AND t.source = 'tplus2-settlement'\n      AND t.status = 'confirmed'\n    ORDER BY t.date DESC\n  ",
+      "params": []
+    },
+    {
+      "consumer": "personal-mcp",
+      "name": "query_transactions_unfiltered",
+      "sql": "SELECT id, idempotency_key, timestamp, date, time, transaction_type, account_key, amount, signed_amount, currency, category_key, merchant, note, client, source, status, data_quality, raw_event_id, legacy_md_path, created_at, updated_at FROM transactions ORDER BY date DESC, time DESC, id DESC LIMIT ? OFFSET ?",
+      "params": [
+        100,
+        0
+      ]
+    }
+  ]
+}

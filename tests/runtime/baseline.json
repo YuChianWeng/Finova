@@ -1,0 +1,18 @@
+{
+  "auth_and_write_route_prefix_sha256": "76510cfd0e72d1d5cf64a7d9e7a7711ca4f36848161808ca5a6368e522d6764f",
+  "baseline_manifest_sha256": "eb5823be43087cd775784d15eef8bd6d8c29c5ab93b8728c23390581e9691178",
+  "protected_source_sha256": {
+    "finova_v1/errors.py": "5abdbb2ef4a68b2688ccfa48b9a7885a5a6aa0d9ad60d9deac6050f2f8f3da16",
+    "finova_v1/gate.py": "cefd873a51bd0a2404249581de4e1c5c9c37f3672e6aff23991b137414987b22",
+    "finova_v1/owner_bearer.py": "894dc22fc9488cd967f0ee9ecebdf95fe192e7196ef39119fdaa342ebd500d19",
+    "finova_v1/runtime.py": "cef83f3ea00a484a757a34015ba1317fd4c41f6af383ee9c4489a372b985f7ef",
+    "finova_v1/store.py": "9f2ad7a134070e5677b41995c2d042df0ef64fdcf5044ff96abc42d8e960631e",
+    "finova_v1/write_router.py": "709a532e4a270b94ca384afdeb4146426dc1731e914b5e3cb03ee13621c3331d",
+    "launch.py": "ca70cbe1e2ad5e6b2c7185a3d3ce7444d9a8582571aa325bf9a99988e52bb974"
+  },
+  "pre_portal_auth_sha256": "ff1cfebe8cd22ac6d96f420d25e3d5ba69959c81bb57c98800639223d4ee751a",
+  "private_materialized_source_sha256": {
+    "finova_v1/owner_bearer.py": "dd637f28e0cc6ef6df04c86c05ebb51a707c5974af987a348cd31a98b2e9c15d"
+  },
+  "publication_note": "Only the instance authority literal is replaced with a reserved placeholder; packaging restores private bindings before comparing the installed baseline."
+}

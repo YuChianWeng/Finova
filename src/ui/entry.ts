@@ -25,6 +25,8 @@ import { actions, reload, handleError, go } from "../app";
 import { back as routerBack } from "../router";
 import { amtHTML, catColor, catIconName, SOURCE_TEXT } from "./components";
 import { openSheet, setSheet, closeSheet, dialog, toast, sheet } from "./overlay";
+import { IOS_PWA } from "../ios-mode";
+import type { PortalCapabilities } from '../types/portal';
 
 type Kind = "expense" | "income" | "transfer";
 type Tab = "suggest" | Kind | "receivable" | "payable" | "system";
@@ -46,7 +48,17 @@ export type Entry = {
   warned?: boolean;
 };
 let E: Entry | null = null;
+let privatePolicy: PortalCapabilities | null = null;
+export function setPrivatePolicy(value: PortalCapabilities | null) { privatePolicy = value; }
+const privateTransfer = () => !!privatePolicy?.features.transfer_create;
+const privateTags = () => !!privatePolicy?.features.transaction_tags;
+const privateIncome = () => !!privatePolicy?.features.income_create;
+const privateGroups = () => privatePolicy?.write_scope.account_groups ?? ['cash'];
 export const entryState = () => E;
+let privateSave: (body: L.CreateTransactionRequest | L.CreateTransferRequest, draft: Entry, again:boolean) => Promise<void>;
+let privateBack: () => void;
+export function bindPrivateEntry(save: typeof privateSave, back: typeof privateBack) { privateSave = save; privateBack = back; }
+export function setPrivateEntry(draft: Entry | null) { E = draft; }
 const DRAFT = "finova-draft";
 const SOON: Tab[] = ["receivable", "payable", "system"];
 const TABS: [Tab, string][] = [["suggest", "建議"], ["expense", "支出"], ["income", "收入"], ["transfer", "轉帳"], ["receivable", "應收款項"], ["payable", "應付款項"], ["system", "系統"]];
@@ -54,7 +66,8 @@ const FREQ_TEXT: Record<Freq, string> = { "": "單次", daily: "每天", weekly:
 
 function blank(type: Kind = "expense"): Entry {
   const c = app.catalog!;
-  const acc = c.frequent.accounts.find((k) => accOpt(k)?.can_record) ?? c.accounts.find((a) => a.can_record)?.account_key ?? null;
+  const usable=(a:L.AccountOption|null|undefined)=>a?.can_record&&(!IOS_PWA||a.group!=='credit_card');
+  const acc = c.frequent.accounts.find((k) => usable(accOpt(k))) ?? c.accounts.find(usable)?.account_key ?? null;
   return { mode: "new", target: "sheet", id: null, version: 0, key: newIdempotencyKey(), type, amt: "", amtIn: "", cur: accOpt(acc)?.currency ?? "TWD",
     cat: null, acc, to: null, fee: "", date: today(), time: nowTime(), m: "", note: "", tags: [], proj: "",
     tab: type, lvl: null, pick: null, rec: "",
@@ -75,6 +88,14 @@ function fromTx(t: L.TransactionDetail | L.Transaction, copy = false): Entry {
 
 /* ------------------------------------------------------------ open */
 export async function openEntry(o: { id?: number; copy?: boolean; type?: Kind; prefill?: Partial<Entry>; target?: "sheet" | "page" } = {}) {
+  if (IOS_PWA) {
+    if (!app.catalog) return;
+    E = o.copy && o.prefill ? {...blank(),...o.prefill,key:newIdempotencyKey(),target:'page',mode:'new',date:today(),time:nowTime(),busy:false,pick:null} : { ...blank(o.type), target: "page" };
+    const a = accOpt(o.prefill?.acc);
+    if (a?.can_record && privateGroups().includes(a.group) && a.currency === "TWD" && !a.is_archived) E.acc = a.account_key;
+    renderEntry(false);
+    return;
+  }
   await getCatalog();
   if (o.id) {
     try { E = fromTx(await api.transaction(o.id), o.copy); }
@@ -109,13 +130,25 @@ export function restoreDraft(): boolean {
 }
 /** 桌面開表單時直接把游標放在金額；手機先選分類，選好再聚焦（避免鍵盤蓋住分類格） */
 function focusAmount(force = false) {
+  const draft=E;
   setTimeout(() => {
+    if(E!==draft)return;
+    const active=document.activeElement;
+    if(active instanceof HTMLInputElement||active instanceof HTMLTextAreaElement)return;
     const a = $<HTMLInputElement>("#e-amt");
     if (a && E?.mode !== "edit" && (force || matchMedia("(min-width: 960px)").matches)) a.focus({ preventScroll: !force });
   }, force ? 30 : 300);
 }
-export function renderEntry() {
+function syncPrivateTextFields() {
+  if(!IOS_PWA||!E)return;
+  const name=$<HTMLInputElement>('#entry-page #e-m');
+  const note=$<HTMLTextAreaElement>('#entry-page #e-note');
+  if(name)E.m=name.value;
+  if(note)E.note=note.value;
+}
+export function renderEntry(sync = true) {
   if (!E) return;
+  if(sync)syncPrivateTextFields();
   if (E.target === "page") { const p = $("#entry-page"); if (p) p.innerHTML = entryHTML(); }
   else if (sheet.kind === "entry") setSheet(entryHTML());
 }
@@ -128,10 +161,12 @@ const isSoon = (t: Tab) => SOON.includes(t);
 /** 頂部：✕ 取消、標題、✓ 儲存 */
 function head(): string {
   const e = E!, dis = e.busy || isSoon(e.tab) ? "disabled" : "";
+  if (IOS_PWA) return `<div class="eh"><button class="ibtn round" data-a="e-close" aria-label="返回上一頁" ${dis}>${ic("chev-l")}</button><h1 class="h2" id="sheet-title" tabindex="-1">新增記錄</h1><span class="ios-head-slot"></span></div>`;
   return `<div class="eh"><button class="ibtn" data-a="e-close" aria-label="取消">${ic("x")}</button><h2 class="h2" id="sheet-title">${titleOf()}</h2><button class="ibtn eh-ok" data-a="e-save" aria-label="${e.busy ? "儲存中" : "儲存"}" ${dis}>${ic("check")}</button></div>`;
 }
 function tabs(): string {
   const e = E!, trNow = e.type === "transfer";
+  if (IOS_PWA) return `<div class="etabs" role="tablist" aria-label="類型">${(['expense','income','transfer'] as const).filter(k => k === 'expense' || k === 'income' && privateIncome() || k==='transfer' && privateTransfer()).map(k => `<button role="tab" data-a="e-tab" data-v="${k}" aria-selected="${e.type === k}" ${e.busy ? 'disabled' : ''}>${k === 'transfer' ? '轉帳／繳卡費' : k === 'income' ? '收入' : '支出'}</button>`).join('')}</div>`;
   return `<div class="etabs" role="tablist" aria-label="類型">${TABS.map(([k, l]) => {
     // 編輯時不能在轉帳／非轉帳之間切換（契約：轉帳是兩筆一組）
     const lock = e.mode === "edit" && (isSoon(k) || (k === "transfer") !== trNow || (k === "suggest" && trNow));
@@ -141,7 +176,7 @@ function tabs(): string {
 
 /* ---------- 分類格 */
 const cell = (o: { a: string; v: string; name: string; icon: string; color: string; on: boolean; sub?: string; cls?: string; label?: string }) =>
-  `<button class="cg ${o.cls ?? ""}" data-a="${o.a}" data-v="${esc(o.v)}" aria-pressed="${o.on}" ${o.label ? `aria-label="${esc(o.label)}"` : ""}><span class="cg-ic" style="--cc:${o.color}">${ic(o.icon)}</span><span class="cg-n">${esc(o.name)}</span>${o.sub ? `<span class="cg-s">${o.sub}</span>` : ""}</button>`;
+  `<button class="cg ${o.cls ?? ""}" data-a="${o.a}" data-v="${esc(o.v)}" aria-pressed="${o.on}" ${o.label || IOS_PWA ? `aria-label="${esc(o.label ?? o.name)}"` : ""}><span class="cg-ic" style="--cc:${o.color}">${ic(o.icon)}</span><span class="cg-n">${esc(o.name)}</span>${o.sub ? `<span class="cg-s">${o.sub}</span>` : ""}</button>`;
 /** 圖示：分類自己的 icon → 主分類的 icon → 「?」 */
 const iconOf = (key: string, icon: string | null | undefined) => icon ?? (mainCat(key)?.icon ?? null) ?? "q";
 function catGrid(): string {
@@ -156,14 +191,14 @@ function catGrid(): string {
     if (lvl) {
       const kids = lvl.children.filter((x) => !x.is_hidden);
       return `<div class="cgrid" role="group" aria-label="${esc(lvl.name)} 子分類">${cell({ a: "e-lvl", v: "", name: "返回", icon: catIconName(lvl.category_key, iconOf(lvl.category_key, lvl.icon)), color: catColor(lvl.category_key, lvl.icon), on: false, cls: "back", label: `返回主分類（目前：${lvl.name}）` })}${kids.map((s) => cell({ a: "e-cat", v: s.category_key, name: s.name, icon: catIconName(s.category_key, iconOf(s.category_key, s.icon)), color: catColor(lvl.category_key, lvl.icon), on: e.cat === s.category_key })).join("")}</div>
-        <p class="xs mu cg-hint">${e.cat === lvl.category_key ? `已選「${esc(lvl.name)}」；也可以再選子分類` : `不選子分類也可以，按「返回」只記主分類`}</p>`;
+        <p class="xs mu cg-hint">${e.cat === lvl.category_key ? `已選「${esc(lvl.name)}」；也可以再選子分類` : IOS_PWA ? `已選「${esc(catLabel(e.cat))}」` : `不選子分類也可以，按「返回」只記主分類`}</p>`;
     }
     const mains = c.categories.filter((m) => m.kind === "expense" && !m.is_hidden);
     return `<div class="cgrid" role="group" aria-label="支出主分類">${mains.map((m) => cell({ a: "e-main", v: m.category_key, name: m.name, icon: catIconName(m.category_key, iconOf(m.category_key, m.icon)), color: catColor(m.category_key, m.icon), on: mainCat(e.cat)?.category_key === m.category_key && findCat(e.cat)?.kind === "expense" })).join("")}</div>`;
   }
   // 收入：直接列子分類（沒有子分類的主分類列它自己），最後一格「＋新增」
   const items = c.categories.filter((m) => m.kind === "income" && !m.is_hidden).flatMap((m) => { const kids = m.children.filter((x) => !x.is_hidden); return kids.length ? kids.map((k) => ({ k: k.category_key, n: k.name, icon: k.icon, main: m })) : [{ k: m.category_key, n: m.name, icon: m.icon, main: m }]; });
-  return `<div class="cgrid" role="group" aria-label="收入分類">${items.map((x) => cell({ a: "e-cat", v: x.k, name: x.n, icon: catIconName(x.k, iconOf(x.k, x.icon ?? x.main.icon)), color: catColor(x.main.category_key, x.main.icon), on: e.cat === x.k })).join("")}<button class="cg add" data-a="e-newcat"><span class="cg-ic">${ic("plus")}</span><span class="cg-n">新增</span></button></div>`;
+  return `<div class="cgrid" role="group" aria-label="收入分類">${items.map((x) => cell({ a: "e-cat", v: x.k, name: x.n, icon: catIconName(x.k, iconOf(x.k, x.icon ?? x.main.icon)), color: catColor(x.main.category_key, x.main.icon), on: e.cat === x.k })).join("")}${IOS_PWA ? '' : `<button class="cg add" data-a="e-newcat"><span class="cg-ic">${ic("plus")}</span><span class="cg-n">新增</span></button>`}</div>`;
 }
 function soonPanel(t: Tab): string {
   if (t === "system") return `<div class="soon">${ic("scale")}<div><b>系統（餘額調整）</b><p class="sm mu">餘額調整請從對帳建立：輸入實際餘額，App 會算出差額並記成「餘額調整」（不計入收支）。</p><button class="btn sm" data-a="e-go-rec">前往對帳</button></div></div>`;
@@ -177,13 +212,14 @@ function amountBlock(): string {
   const fromAcc = accOpt(e.acc), toAcc = accOpt(e.to);
   const cross = tr && fromAcc && toAcc && fromAcc.currency !== toAcc.currency;
   const cur = tr ? fromAcc?.currency ?? "TWD" : e.cur;
-  const curChip = tr ? `<span class="cur-chip static" title="轉出帳戶的幣別">${esc(cur)}</span>`
+  const curChip = IOS_PWA ? `<span class="cur-chip static">${esc(cur)}</span>` : tr ? `<span class="cur-chip static" title="轉出帳戶的幣別">${esc(cur)}</span>`
     : `<label class="vh" for="e-cur">幣別</label><select id="e-cur" class="cur-chip">${c.currencies.map((x) => `<option value="${x.code}" ${e.cur === x.code ? "selected" : ""}>${esc(x.code)}</option>`).join("")}</select>`;
   const dec = curInfo(cur).decimals;
   const preview = hasOperator(e.amt) ? (() => { const v = calc(e.amt, dec); return `<p class="calc-hint ${v === null ? "bad" : ""}" aria-live="polite">${v === null ? "算式不完整" : "= " + esc(fmt(v, cur))}</p>`; })() : "";
   const amt = `<div class="arow ${e.err.amt ? "bad" : ""}">${curChip}<label class="vh" for="e-amt">${cross ? "轉出金額" : "金額"}</label><input id="e-amt" class="amt-in" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(e.amt)}" autocomplete="off" ${e.err.amt ? 'aria-invalid="true" aria-describedby="err-amt"' : ""}><button class="ibtn calc-btn" data-a="e-plus" aria-label="加（輸入算式，例如 120+35）">${ic("plus")}</button></div>${preview}${errP("amt")}`;
   const amtIn = cross ? `<div class="arow ${e.err.amtIn ? "bad" : ""}"><span class="cur-chip static">${esc(toAcc!.currency)}</span><label class="vh" for="e-amtin">轉入金額（${esc(toAcc!.currency)}）</label><input id="e-amtin" class="amt-in sm" inputmode="decimal" placeholder="轉入金額" value="${esc(e.amtIn)}" autocomplete="off"></div>${errP("amtIn")}` : "";
   const suggest = e.sugg.length ? `<div class="sugg" role="listbox" aria-label="名稱建議">${e.sugg.map((s, i) => `<button data-a="sug" data-i="${i}" role="option"><span>${esc(s.merchant)}</span><span class="xs mu">${esc(s.last_category_key ? catLabel(s.last_category_key) : "")}${s.last_account_key ? " · " + esc(accOpt(s.last_account_key)?.name ?? "") : ""} · ${s.use_count} 次</span></button>`).join("")}</div>` : "";
+  if (IOS_PWA) return `<div class="amtblk"><div class="amtcol"><span class="eyebrow">${tr?'轉出':e.type === 'income' ? '收入' : '支出'}金額</span>${amt}${tr?'':`<div class="nrow">${ic("receipt", "s")}<label class="vh" for="e-m">名稱（選填）</label><input id="e-m" placeholder="名稱（選填）" value="${esc(e.m)}" autocomplete="off" maxlength="120"></div>`}</div></div>`;
   const name = tr ? "" : `<div class="nrow ${e.err.m ? "bad" : ""}">${ic("receipt", "s")}<label class="vh" for="e-m">名稱</label><input id="e-m" placeholder="名稱" value="${esc(e.m)}" autocomplete="off" maxlength="200"><button class="ibtn bare" data-a="e-star" aria-label="加入常用範本（即將推出）">${ic("star", "s")}</button></div><div id="sugg">${suggest}</div>${errP("m")}`;
   return `<div class="amtblk"><button class="photo" data-a="e-photo" aria-label="收據照片（即將推出）" aria-disabled="true">${ic("camera")}<span>即將推出</span></button><div class="amtcol">${amt}${amtIn}${name}</div></div>`;
 }
@@ -196,6 +232,12 @@ function fields(): string {
   const e = E!, c = app.catalog!, tr = e.type === "transfer";
   const dateBtn = `<label class="fbtn ${e.err.date ? "bad" : ""}"><span class="fl">日期</span><span class="fv">${e.date ? dateLabel(e.date) : "選擇日期"}</span><input id="e-d" class="fbtn-in" type="date" value="${e.date}" aria-label="日期"></label>`;
   const timeBtn = `<label class="fbtn"><span class="fl">時間</span><span class="fv num">${esc(e.time || "--:--")}</span><input id="e-t" class="fbtn-in" type="time" value="${e.time}" aria-label="時間"></label>`;
+  if (IOS_PWA) {
+    const tagNames=e.tags.map(id=>c.tags.find(t=>t.tag_id===id)?.name).filter(Boolean).map(n=>'#'+n).join(' ');
+    const feeCats=c.categories.filter(x=>x.kind==='expense').flatMap(x=>[{key:x.category_key,name:x.name},...x.children.map(k=>({key:k.category_key,name:x.name+' › '+k.name}))]);
+    return `<div class="fgrid">${fbtn("e-pick", "acc",tr?'轉出帳戶':privateIncome()?'帳戶':'現金帳戶',accOpt(e.acc)?.name??null,'選擇帳戶',e.err.acc)}${tr?fbtn('e-pick','to','轉入帳戶／信用卡',accOpt(e.to)?.name??null,'選擇帳戶',e.err.to):''}${dateBtn}${timeBtn}${!tr&&privateTags()?fbtn('e-pick','tags','標籤',tagNames||null,'選擇標籤',e.err.tags):''}</div>
+    ${tr?`<label class="eyebrow" for="e-fee">手續費（選填，另計支出）</label><input id="e-fee" class="in" inputmode="decimal" value="${esc(e.fee)}" placeholder="留空表示無手續費"><label for="e-fee-cat">手續費分類</label><select id="e-fee-cat" class="in"><option value="">請選擇分類</option>${feeCats.map(c=>`<option value="${esc(c.key)}" ${e.cat===c.key?'selected':''}>${esc(c.name)}</option>`).join('')}</select><p class="xs mu">轉入信用卡自動記為繳卡費。兩個帳戶與手續費一起入帳，轉帳及卡費不計收支。</p>`:''}${errP('acc')}${errP('to')}${errP('fee')}${errP('date')}${errP('tags')}`;
+  }
   if (tr) {
     const toAcc = accOpt(e.to);
     return `<div class="fgrid">${fbtn("e-pick", "acc", "轉出帳戶", accOpt(e.acc)?.name ?? null, "選擇帳戶", e.err.acc)}${fbtn("e-pick", "to", toAcc?.group === "credit_card" ? "轉入（繳卡費）" : "轉入帳戶", toAcc?.name ?? null, "選擇帳戶", e.err.to)}${dateBtn}${timeBtn}
@@ -223,7 +265,7 @@ function picker(): string {
   let title = "", list = "";
   if (p === "acc" || p === "to") {
     title = p === "to" ? "轉入帳戶" : e.type === "transfer" ? "轉出帳戶" : "帳戶";
-    list = c.accounts.filter((a) => a.can_record).map((a) => row("e-set", a.account_key, esc(a.name), e[p] === a.account_key, a.currency !== "TWD" ? a.currency : "", a.icon ?? "wallet")).join("");
+    list = c.accounts.filter((a) => a.can_record && (!IOS_PWA || p==='to' || a.group!=='credit_card')).map((a) => row("e-set", a.account_key, esc(a.name), e[p] === a.account_key, a.currency !== "TWD" ? a.currency : "", a.icon ?? "wallet")).join("");
   } else if (p === "proj") {
     title = "專案";
     list = row("e-set", "", "無專案", !e.proj) + c.projects_active.map((x) => row("e-set", x.project_id, esc(x.name), e.proj === x.project_id, `${md(x.start_date)}–${md(x.end_date)}`, "plane")).join("");
@@ -240,11 +282,12 @@ function picker(): string {
 
 function bodyHTML(): string {
   const e = E!;
-  const formErr = e.formErr ? `<div class="callout warn" role="alert">${ic("alert")}<div>${esc(e.formErr)}${e.retryable ? ` <button class="link" data-a="e-save">重試</button>` : ""}</div></div>` : "";
+  const formErr = e.formErr || app.authExpired ? `<div class="callout warn" role="alert">${ic("alert")}<div>${esc(e.formErr ?? '登入已過期，請重新登入；表單內容仍保留')}${app.authExpired ? ` <button class="link" data-a="relogin">重新登入</button>` : ''}${e.retryable ? ` <button class="link" data-a="e-save">重試</button>` : ""}</div></div>` : "";
   if (e.pick) return formErr + picker();
   if (isSoon(e.tab)) return formErr + tabs() + soonPanel(e.tab);
   const cat = e.type === "transfer" ? "" : `<div class="fld">${catGrid()}${errP("cat")}</div>`;
   const note = `<div class="fld"><label class="vh" for="e-note">備註</label><textarea id="e-note" class="in note-in" rows="2" maxlength="200" placeholder="備註">${esc(e.note)}</textarea>${errP("note")}</div>`;
+  if (IOS_PWA) return formErr + (privateIncome() ? tabs() : '') + `<div class="ios-entry-kind"><b>${e.type==='transfer'?'轉帳／繳卡費':e.type==='income'?'收入':'支出'} · TWD</b></div>`+cat+amountBlock()+fields()+note+`<button class="btn wide" data-a="e-save" data-again="1" ${e.busy?'disabled':''}>${ic('plus','s')} 儲存並再記一筆</button>`;
   const dis = e.busy ? "disabled" : "";
   const actionsRow = e.mode === "edit"
     ? `<div class="row e-more"><button class="btn dg-t" data-a="askdel" data-id="${e.id}" ${dis}>${ic("trash", "s")}刪除</button><button class="btn" data-a="e-copy" ${dis}>${ic("copy", "s")}複製成新的一筆</button></div>`
@@ -258,7 +301,7 @@ function bodyHTML(): string {
 }
 const FIELD_TEXT: Record<string, string> = { amount: "金額", account: "帳戶", category: "分類", merchant: "名稱", note: "備註", tags: "標籤", project: "專案", occurred_at: "時間", type: "類型", currency: "幣別" };
 /** 面板與 /finance/new 共用：頂部列＋可捲動內容 */
-export const entryHTML = () => `${head()}<div class="sheet-b entry-b">${bodyHTML()}</div>`;
+export const entryHTML = () => `${head()}<div class="sheet-b entry-b" ${IOS_PWA && E!.busy ? 'inert' : ''}>${bodyHTML()}</div>${IOS_PWA ? `<div class="ios-dock"><button class="btn p wide" data-a="e-save" ${E!.busy || E!.pick ? "disabled" : ""}>${ic("check")} ${E!.busy ? "儲存中…" : E!.type === 'transfer' ? '儲存轉帳／繳卡費' : E!.type === 'income' ? '儲存收入' : '儲存支出'}</button></div>` : ""}`;
 /** 舊名稱（/finance/new 用 renderEntry 畫進 #entry-page） */
 export const sheetEntry = entryHTML;
 
@@ -273,7 +316,11 @@ function validate(): boolean {
   if (err.amt) { /* 已有錯誤 */ }
   else if (!isPositiveAmount(e.amt, dec)) err.amt = e.amt && Number(e.amt) > 0 ? `${curInfo(tr ? from?.currency ?? "TWD" : e.cur).code} 最多 ${dec} 位小數` : "請輸入金額（大於 0）";
   if (!e.acc) err.acc = tr ? "請選擇轉出帳戶" : "請選擇帳戶";
+  if (IOS_PWA && (!from?.can_record || !privateGroups().includes(from.group) || from.currency !== e.cur)) err.acc = "請選擇本版可記錄的帳戶";
+  if (IOS_PWA && (e.type === 'transfer' ? !privateTransfer() : e.type === 'income' && !privateIncome())) err.cat = '此類型尚未開放';
+  if(IOS_PWA&&from?.group==='credit_card')err.acc='請從現金、銀行或儲值帳戶轉出或記帳';
   if (tr) {
+    if(IOS_PWA&&e.fee&&!findCat(e.cat))err.fee='請選擇手續費支出分類';
     if (!e.to) err.to = "請選擇轉入帳戶";
     else if (e.to === e.acc) err.to = "轉出和轉入不能是同一個帳戶，請改選其他帳戶";
     if (from && to && from.currency !== to.currency && !isPositiveAmount(e.amtIn, curInfo(to.currency).decimals)) err.amtIn = "跨幣別轉帳要填轉入金額";
@@ -297,15 +344,17 @@ function txBody(): L.CreateTransactionRequest {
 function trBody(): L.CreateTransferRequest {
   const e = E!; const to = accOpt(e.to);
   return { idempotency_key: e.key, type: to?.group === "credit_card" ? "credit_card_payment" : "transfer", from_account_key: e.acc!, to_account_key: e.to!, amount_out: e.amt,
-    ...(e.amtIn ? { amount_in: e.amtIn } : {}), occurred_at: isoDateTime(e.date, e.time), note: e.note.trim() || null, fee: e.fee ? { amount: e.fee } : null };
+    ...(e.amtIn ? { amount_in: e.amtIn } : {}), occurred_at: isoDateTime(e.date, e.time), note: e.note.trim() || null, fee: e.fee ? { amount: e.fee, ...(IOS_PWA?{category_key:e.cat!}:{}) } : null };
 }
 const FIELD_MAP: Record<string, string> = { amount: "amt", amount_out: "amt", amount_in: "amtIn", category_key: "cat", account_key: "acc", from_account_key: "acc", to_account_key: "to", merchant: "m", note: "note", tag_ids: "tags", occurred_at: "date", fee: "fee", currency: "amt", project_id: "proj" };
 
 /* ------------------------------------------------------------ save */
 export async function saveEntry(again = false) {
   const e = E!; if (e.busy) return;
+  syncPrivateTextFields();
   e.formErr = null; e.retryable = false;
   if (!validate()) { renderEntry(); $(".sheet .err, .sheet .callout, #entry-page .err, #entry-page .callout")?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
+  if (IOS_PWA) { await privateSave(e.type==='transfer'?trBody():txBody(), e, again); return; }
   const tr = e.type === "transfer";
   const label = tr ? (accOpt(e.to)?.group === "credit_card" ? "繳卡費" : "轉帳") : e.m || findCat(e.cat)?.name || "";
   const shown = fmt(e.amt, tr ? accOpt(e.acc)?.currency ?? "TWD" : e.cur);
@@ -364,7 +413,7 @@ export async function saveEntry(again = false) {
     reload();
   } catch (err) {
     e.busy = false;
-    onSaveError(err as LedgerError);
+    await onSaveError(err as LedgerError);
   }
 }
 async function undoCreate(t: L.Transaction) {
@@ -377,9 +426,15 @@ function finish(again: boolean) {
   else { closeSheet(); E = null; }
   reload();
 }
-function onSaveError(err: LedgerError) {
+async function onSaveError(err: LedgerError) {
   const e = E!;
   if (!(err instanceof LedgerError)) { e.formErr = "發生未預期的錯誤"; renderEntry(); console.error(err); return; }
+  // Sandbox core returns a storage-shaped conflict snapshot; obtain the typed
+  // read representation before rendering/reloading. Never overwrite on 409.
+  if (err.code === 'VERSION_CONFLICT' && e.id) {
+    try { err.current = await api.transaction(e.id); }
+    catch { err.current = undefined; }
+  }
   switch (err.code) {
     case "VALIDATION_ERROR": case "AMOUNT_PRECISION": case "AMOUNT_NOT_POSITIVE": case "CATEGORY_KIND_MISMATCH": case "TRANSFER_SAME_ACCOUNT": case "CARD_PAYMENT_TARGET_NOT_CARD": case "ACCOUNT_INACTIVE": {
       const d = err.details ?? {};
@@ -390,7 +445,7 @@ function onSaveError(err: LedgerError) {
       break;
     }
     case "UNKNOWN_ACCOUNT": case "UNKNOWN_CATEGORY": case "UNKNOWN_PROJECT":
-      e.formErr = ERROR_TEXT[err.code]!; getCatalog(true).then(renderEntry);
+      e.formErr = ERROR_TEXT[err.code]!; getCatalog(true).then(() => renderEntry());
       if (err.code === "UNKNOWN_ACCOUNT") e.acc = null; if (err.code === "UNKNOWN_CATEGORY") e.cat = null; if (err.code === "UNKNOWN_PROJECT") e.proj = "";
       break;
     case "IDEMPOTENCY_CONFLICT":
@@ -467,6 +522,7 @@ async function createRule(e: Entry, body: L.CreateTransactionRequest) {
 let sugT: ReturnType<typeof setTimeout> | undefined;
 function closeEntry() {
   const e = E; if (!e) return;
+  if (IOS_PWA) { if (!e.busy) privateBack(); return; }
   if (e.target === "page") { E = null; routerBack("/accounts"); } else closeSheet();
 }
 function pickCat(key: string) {
@@ -488,6 +544,7 @@ actions({
   "e-close"() { closeEntry(); },
   "e-tab"(el) {
     const e = E!; const v = el.dataset.v as Tab; if (e.tab === v) return;
+    if (IOS_PWA && (e.busy || v !== 'expense' && !(v === 'income' && privateIncome()) && !(v==='transfer'&&privateTransfer()))) return;
     e.tab = v; e.err = {}; e.formErr = null; e.pick = null;
     if (v === "expense" || v === "income" || v === "transfer") {
       e.type = v;
@@ -504,6 +561,7 @@ actions({
   "e-lvl"() { E!.lvl = null; renderEntry(); },
   "e-cat"(el) { pickCat(el.dataset.v!); },
   async "e-newcat"() {
+    if (IOS_PWA) return;
     if (!app.online) { toast("離線時不能新增分類"); return; }
     const mains = app.catalog!.categories.filter((m) => m.kind === "income" && !m.is_hidden);
     const parentSel = mains.length > 1 ? `<label class="eyebrow" for="nc-parent" style="display:block;margin-top:10px">放在哪個主分類</label><select id="nc-parent" class="in">${mains.map((m) => `<option value="${m.category_key}">${esc(m.name)}</option>`).join("")}</select>` : "";
@@ -573,7 +631,9 @@ document.addEventListener("input", (ev) => {
   }
   else if (t.id === "e-amtin") { e.amtIn = t.value.replace(/[^\d.]/g, ""); if (t.value !== e.amtIn) t.value = e.amtIn; }
   else if (t.id === "e-m") {
-    e.m = t.value; clearTimeout(sugT);
+    e.m = t.value;
+    if (IOS_PWA) return;
+    clearTimeout(sugT);
     const q = t.value.trim();
     sugT = setTimeout(async () => {
       if (!E || E.m.trim() !== q) return;
@@ -587,7 +647,8 @@ document.addEventListener("input", (ev) => {
 document.addEventListener("change", (ev) => {
   const t = ev.target as HTMLInputElement; if (!E || !t.id?.startsWith("e-")) return;
   if (t.id === "e-d") { if (t.value) { E.date = t.value; delete E.err.date; } renderEntry(); }
-  else if (t.id === "e-t") { E.time = t.value; renderEntry(); }
+  else if (t.id === "e-t") { if (!IOS_PWA || t.value) E.time = t.value; renderEntry(); }
+  else if (t.id === "e-fee-cat") { E.cat=t.value; delete E.err.fee; }
   else if (t.id === "e-cur") { E.cur = t.value; renderEntry(); }
 });
 // 桌面瀏覽器：點「日期／時間」按鈕任何位置都打開原生選擇器（iOS 點透明 input 本來就會打開）
@@ -595,3 +656,8 @@ document.addEventListener("click", (ev) => {
   const t = ev.target as HTMLInputElement;
   if (t?.classList?.contains("fbtn-in")) { try { (t as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch { /* 不支援就用預設行為 */ } }
 });
+
+export function nextPrivateEntry(form:Entry) {
+  E={...blank(form.type),target:'page',acc:form.acc,to:form.to,cur:form.cur,date:form.date,cat:form.cat,lvl:form.lvl,tags:[...form.tags]};
+  renderEntry(false);
+}

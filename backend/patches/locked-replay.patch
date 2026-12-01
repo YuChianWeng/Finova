@@ -1,0 +1,406 @@
+--- a/finance_core/write.py
++++ b/finance_core/write.py
+@@ -101,7 +101,7 @@
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta
+ from decimal import Decimal
+-from typing import Any, Mapping, NoReturn, Sequence
++from typing import Any, Callable, Mapping, NoReturn, Sequence
+ 
+ from ledger_api.integrity import audit
+ from ledger_api.meta import AccountInfo, CategoryInfo, Metadata, load_metadata
+@@ -176,6 +176,8 @@
+     {
+         "amount_out",
+         "amount_in",
++        "fee_amount",
++        "fee_category_key",
+         "from_account_key",
+         "to_account_key",
+         "occurred_at",
+@@ -697,7 +699,7 @@
+             connection.row_factory = previous
+ 
+ 
+-def _resolve_account(meta: Metadata, value: object, field: str) -> AccountInfo:
++def _resolve_account(meta: Metadata, value: object, field: str, *, allow_inactive: bool = False) -> AccountInfo:
+     """``account_key`` -> ``display_name`` -> ``account_aliases`` (§5.4)."""
+ 
+     if not isinstance(value, str) or not value.strip():
+@@ -723,7 +725,7 @@
+                 details={field: [text]},
+             )
+         info = matches[0]
+-    if not info.is_active:
++    if not info.is_active and not allow_inactive:
+         raise errors.WriteError(
+             errors.ACCOUNT_INACTIVE,
+             "帳戶已封存",
+@@ -1200,12 +1202,22 @@
+     payload: Mapping[str, Any],
+     *,
+     now: datetime | str | None = None,
++    replay_guard: Callable[[sqlite3.Connection], CreateResult | None] | None = None,
++    before_commit: Callable[[], None] | None = None,
+ ) -> CreateResult:
+     """Create one ``expense`` or ``income`` row (§7.2, §7.3, §8, §9).
+ 
+     ``payload`` carries the contract's create fields plus ``origin``.  The
+     caller's ``occurred_at`` becomes ``timestamp``/``date``/``time``; all write
+     timestamps come from ``now`` (default: the real Taipei clock).
++
++    A trusted adapter may supply ``replay_guard`` for an older key namespace.
++    It runs under this operation's BEGIN IMMEDIATE, before catalog resolution,
++    so an acknowledged legacy row can still be recognised after archival.
++    It may only return a proven duplicate or None, or raise to refuse. The
++    core still owns all new inserts, invariant checks and commit/rollback.
++    ``before_commit`` lets the transport recheck a write gate immediately
++    before any commit, including a replay; a refusal rolls everything back.
+     """
+ 
+     data = _mapping(payload)
+@@ -1223,6 +1235,16 @@
+ 
+     _begin(connection)
+     try:
++        if replay_guard is not None:
++            prior = replay_guard(connection)
++            if prior is not None:
++                if (not isinstance(prior, CreateResult) or not prior.duplicated
++                        or not prior.ids or prior.version < 1):
++                    raise RuntimeError("replay guard must return a proven duplicate")
++                if before_commit is not None:
++                    before_commit()
++                connection.commit()
++                return prior
+         meta = _metadata(connection)
+         account = _resolve_account(meta, data.get("account_key"), "account_key")
+         currency = _currency(meta, data.get("currency"), account)
+@@ -1258,6 +1280,8 @@
+             record = existing[key]
+             if _row_semantics(connection, meta, record) != row.semantics():
+                 raise _conflict(key)
++            if before_commit is not None:
++                before_commit()
+             connection.commit()
+             return CreateResult(
+                 status=STATUS_DUPLICATE,
+@@ -1307,6 +1331,8 @@
+         # anything is committed.
+         _refuse_if_unsupported(connection, meta, request_id=origin.request_id)
+ 
++        if before_commit is not None:
++            before_commit()
+         connection.commit()
+         return CreateResult(
+             status=STATUS_CREATED,
+@@ -1327,6 +1353,10 @@
+     payload: Mapping[str, Any],
+     *,
+     now: datetime | str | None = None,
++    locked_guard: Callable[[sqlite3.Connection], None] | None = None,
++    before_commit: Callable[[], None] | None = None,
++    allow_fee: bool = False,
++    allow_inactive_replay: bool = False,
+ ) -> CreateResult:
+     """Create the two legs of a transfer or credit-card payment (§7.3.6).
+ 
+@@ -1343,7 +1373,7 @@
+     origin = _origin(data)
+     occurred_at = _occurred_at(data)
+     _caller_date_time(data, occurred_at)
+-    if data.get("fee") is not None:
++    if data.get("fee") is not None and not allow_fee:
+         raise errors.WriteError(
+             errors.VALIDATION_ERROR,
+             "此版本不支援轉帳手續費列，請改為另一筆 expense",
+@@ -1353,9 +1383,15 @@
+ 
+     _begin(connection)
+     try:
++        if locked_guard is not None:
++            locked_guard(connection)
+         meta = _metadata(connection)
+-        from_account = _resolve_account(meta, data.get("from_account_key"), "from_account_key")
+-        to_account = _resolve_account(meta, data.get("to_account_key"), "to_account_key")
++        # A proved existing group remains acknowledgeable after account archive.
++        # Partial or altered groups still fail the complete semantics check below;
++        # a fresh key never obtains this exception.
++        prior_group = allow_inactive_replay and bool(_existing_rows(connection, (f"{key}#out", f"{key}#in", f"{key}#fee")))
++        from_account = _resolve_account(meta, data.get("from_account_key"), "from_account_key", allow_inactive=prior_group)
++        to_account = _resolve_account(meta, data.get("to_account_key"), "to_account_key", allow_inactive=prior_group)
+         if from_account.key == to_account.key:
+             raise errors.WriteError(
+                 errors.TRANSFER_SAME_ACCOUNT,
+@@ -1413,20 +1449,43 @@
+             transfer_leg="in",
+         )
+         legs = (out_row, in_row)
+-
+-        existing = _existing_rows(connection, tuple(leg.idempotency_key for leg in legs))
++        fee_row = None
++        if data.get("fee") is not None:
++            fee_data = data["fee"]
++            if not isinstance(fee_data, Mapping) or set(fee_data) != {"amount", "category_key"}:
++                _invalid("fee", "手續費須提供金額及支出分類")
++            fee_amount, fee_minor = _parse_amount(fee_data.get("amount"), "fee", meta.exponent(currency_out))
++            fee_category = _resolve_category(connection, meta, fee_data.get("category_key"), kind="expense")
++            fee_row = _Row(idempotency_key=f"{key}#fee", timestamp=occurred_at,
++                           transaction_type="expense", account_key=from_account.key,
++                           amount=fee_amount, amount_minor=fee_minor, signed=-fee_amount,
++                           signed_minor=-fee_minor, currency=currency_out,
++                           category_key=fee_category.key, merchant="轉帳手續費", note=note)
++        candidates = legs + ((fee_row,) if fee_row is not None else ())
++        keys = tuple(row.idempotency_key for row in candidates)
++        # Deleted, edited or unrelated earlier requests cannot be recreated.
++        occupied_raw = connection.execute("SELECT id,payload_json FROM raw_events WHERE idempotency_key=? AND event_type=?", (key,EVENT_TYPE_CREATE)).fetchall()
++        occupied_trash = connection.execute("SELECT 1 FROM transactions_trash WHERE idempotency_key IN (?,?,?) LIMIT 1", (f"{key}#out",f"{key}#in",f"{key}#fee")).fetchone()
++        if occupied_trash:
++            raise _conflict(key)
++
++        existing = _existing_rows(connection, (f"{key}#out",f"{key}#in",f"{key}#fee"))
+         if existing:
+-            if len(existing) != 2:
++            if len(existing) != len(candidates) or len(occupied_raw)!=1:
+                 raise _conflict(key)
+-            for leg in legs:
++            for leg in candidates:
+                 record = existing.get(leg.idempotency_key)
+                 if record is None or _row_semantics(connection, meta, record) != leg.semantics():
+                     raise _conflict(key)
++            if fee_row is not None:
++                linked=connection.execute("SELECT fee_of_transaction_id FROM transactions WHERE id=?",(existing[fee_row.idempotency_key]["id"],)).fetchone()[0]
++                if linked!=existing[out_row.idempotency_key]["id"]: raise _conflict(key)
++            if before_commit is not None: before_commit()
+             connection.commit()
+             return CreateResult(
+                 status=STATUS_DUPLICATE,
+                 ids=tuple(
+-                    int(existing[leg.idempotency_key]["id"]) for leg in legs
++                    int(existing[leg.idempotency_key]["id"]) for leg in candidates
+                 ),
+                 version=max(
+                     _version_of(existing[leg.idempotency_key]) for leg in legs
+@@ -1434,6 +1493,8 @@
+                 transfer_group_id=group,
+             )
+ 
++        if occupied_raw:
++            raise _conflict(key)
+         _refuse_if_unsupported(connection, meta, request_id=origin.request_id)
+ 
+         raw_event_id = _insert_raw_event(
+@@ -1447,14 +1508,14 @@
+                 "client": origin.client,
+                 "actor": origin.actor,
+                 "transfer_group_id": group,
+-                "legs": [leg.record() for leg in legs],
++                "legs": [leg.record() for leg in candidates],
+             },
+             stamp=stamp,
+         )
+         # Out leg first: a failure while writing the in leg is what the
+         # rollback test injects, and the out leg must then be gone too.
+         ids: list[int] = []
+-        for leg in legs:
++        for leg in candidates:
+             ids.append(
+                 _insert_row(
+                     connection,
+@@ -1465,7 +1526,9 @@
+                     stamp=stamp,
+                 )
+             )
+-        for transaction_id, leg in zip(ids, legs):
++        if fee_row is not None:
++            connection.execute("UPDATE transactions SET fee_of_transaction_id=? WHERE id=?",(ids[0],ids[2]))
++        for transaction_id, leg in zip(ids, candidates):
+             _insert_history(
+                 connection,
+                 transaction_id,
+@@ -1473,13 +1536,14 @@
+                 actor=origin.actor,
+                 request_id=origin.request_id,
+                 before=None,
+-                after=leg.record(),
++                after=dict(leg.record(),fee_of_transaction_id=ids[0]) if leg is fee_row else leg.record(),
+                 changed=None,
+                 stamp=stamp,
+             )
+ 
+         _refuse_if_unsupported(connection, meta, request_id=origin.request_id)
+ 
++        if before_commit is not None: before_commit()
+         connection.commit()
+         return CreateResult(
+             status=STATUS_CREATED,
+@@ -2115,6 +2179,8 @@
+     current: Mapping[str, Any],
+     patch: Mapping[str, Any],
+ ) -> list[_Change]:
++    if current.get("fee_of_transaction_id") is not None:
++        _invalid("id", "手續費請從原轉帳整組修改")
+     kind = _row_kind(current)
+     if kind == "unsupported":
+         _invalid(
+@@ -2128,7 +2194,19 @@
+             _invalid("id", "轉帳群組不是兩腿，拒絕只更新一腿")
+         if int(current["id"]) not in {int(leg["id"]) for leg in legs}:
+             _invalid("id", "轉帳群組資料不一致")
+-        return _transfer_patch(connection, meta, legs, patch)
++        changes = _transfer_patch(connection, meta, legs, patch)
++        fees = _linked_fees(connection, legs)
++        if not fees and ({"fee_amount", "fee_category_key"} & patch.keys()):
++            _invalid("fee", "此轉帳沒有手續費；請另記支出")
++        for fee in fees:
++            fee_patch = {"account_key": changes[0].after["account_key"]}
++            for field in ("occurred_at", "note"):
++                if field in patch: fee_patch[field] = patch[field]
++            if "fee_amount" in patch: fee_patch["amount"] = patch["fee_amount"]
++            if "fee_category_key" in patch: fee_patch["category_key"] = patch["fee_category_key"]
++            after, before_tags, after_tags = _single_patch(connection, meta, fee, fee_patch)
++            changes.append(_Change(before=fee, before_tags=before_tags, after=after, after_tags=after_tags))
++        return changes
+     _check_patch_keys(patch, allowed=UPDATE_SINGLE_KEYS, label="交易更新")
+     after, before_tags, after_tags = _single_patch(connection, meta, current, patch)
+     return [
+@@ -2252,11 +2330,25 @@
+     return tuple(ids), pairs
+ 
+ 
++def _linked_fees(connection, legs):
++    out, _ = _ordered_legs(legs)
++    rows = connection.execute(f"SELECT {', '.join(TRANSACTION_COLUMNS)} FROM transactions WHERE fee_of_transaction_id=? ORDER BY id", (out["id"],)).fetchall()
++    fees = [dict(zip(TRANSACTION_COLUMNS, row)) for row in rows]
++    if len(fees)>1: _invalid("fee", "手續費連結不唯一")
++    if any(f["transaction_type"]!="expense" or f["account_key"]!=out["account_key"] or f["currency"]!=out["currency"] or f["transfer_group_id"] is not None for f in fees):
++        _invalid("fee", "手續費與原轉帳不一致")
++    return fees
++
++
+ def _delete_targets(
+     connection: sqlite3.Connection, current: Mapping[str, Any]
+ ) -> list[dict[str, Any]]:
+     """One row, or the whole two-leg group -- never half a transfer."""
+ 
++    if current.get("fee_of_transaction_id") is not None:
++        parent = _fetch_transaction(connection,int(current["fee_of_transaction_id"]))
++        if parent is None: _invalid("fee", "原轉帳不存在")
++        return _delete_targets(connection,parent)
+     if _row_kind(current) != "transfer":
+         return [dict(current)]
+     group = str(current.get("transfer_group_id") or "")
+@@ -2266,7 +2358,7 @@
+     _ordered_legs(legs)
+     if int(current["id"]) not in {int(leg["id"]) for leg in legs}:
+         _invalid("id", "轉帳群組資料不一致")
+-    return legs
++    return legs + _linked_fees(connection, legs)
+ 
+ 
+ def _fetch_trash_row(
+@@ -2287,6 +2379,11 @@
+     """The trash rows one restore puts back: the row, or its whole group."""
+ 
+     group = row.get("transfer_group_id")
++    record = _decode_trash(row)
++    if record.get("fee_of_transaction_id") is not None:
++        parent = _fetch_trash_row(connection,int(record["fee_of_transaction_id"]))
++        if parent is None: _invalid("fee", "原轉帳不在最近刪除")
++        return _trash_targets(connection,parent)
+     if not group:
+         return [dict(row)]
+     rows = connection.execute(
+@@ -2295,7 +2392,10 @@
+         (str(group),),
+     ).fetchall()
+     targets = [dict(zip(TRASH_COLUMNS, value)) for value in rows]
+-    _ordered_legs([_decode_trash(value) for value in targets])
++    out, _ = _ordered_legs([_decode_trash(value) for value in targets])
++    extra = connection.execute(f"SELECT {', '.join(TRASH_COLUMNS)} FROM transactions_trash WHERE json_extract(row_json,'$.fee_of_transaction_id')=? ORDER BY id", (out["id"],)).fetchall()
++    if len(extra)>1: _invalid("fee", "手續費連結不唯一")
++    targets.extend(dict(zip(TRASH_COLUMNS, value)) for value in extra)
+     return targets
+ 
+ 
+@@ -2429,6 +2529,8 @@
+     *,
+     now: datetime | str | None = None,
+     origin: Mapping[str, Any] | None = None,
++    locked_guard: Callable[[sqlite3.Connection], None] | None = None,
++    before_commit: Callable[[], None] | None = None,
+ ) -> UpdateResult:
+     """Update one transaction under the optimistic lock (§7.3.3, §9.3).
+ 
+@@ -2458,6 +2560,8 @@
+     # ---- phase 2: authoritative re-check, write, audit, commit ----
+     _begin(connection)
+     try:
++        if locked_guard is not None:
++            locked_guard(connection)
+         meta = _metadata(connection)
+         ids = [int(change.before["id"]) for change in changes]
+         _refuse_if_unsupported(connection, meta, ids=ids)
+@@ -2498,6 +2602,8 @@
+             stamp=stamp,
+         )
+         _refuse_if_unsupported(connection, meta, ids=ids)
++        if before_commit is not None:
++            before_commit()
+         connection.commit()
+         changed = tuple(sorted({field for _, fields in applied for field in fields}))
+         return UpdateResult(
+@@ -2522,6 +2628,8 @@
+     reason: str | None = None,
+     now: datetime | str | None = None,
+     origin: Mapping[str, Any] | None = None,
++    locked_guard: Callable[[sqlite3.Connection], None] | None = None,
++    before_commit: Callable[[], None] | None = None,
+ ) -> DeleteResult:
+     """Soft-delete one transaction (or both legs of a transfer) into the trash.
+ 
+@@ -2546,6 +2654,8 @@
+ 
+     _begin(connection)
+     try:
++        if locked_guard is not None:
++            locked_guard(connection)
+         meta = _metadata(connection)
+         ids = [int(row["id"]) for row in targets]
+         _refuse_if_unsupported(connection, meta, ids=ids)
+@@ -2584,6 +2694,8 @@
+             stamp=stamp,
+         )
+         _refuse_if_unsupported(connection, meta, ids=ids)
++        if before_commit is not None:
++            before_commit()
+         connection.commit()
+         return DeleteResult(
+             ids=trashed_ids,
+@@ -2605,6 +2717,8 @@
+     *,
+     now: datetime | str | None = None,
+     origin: Mapping[str, Any] | None = None,
++    locked_guard: Callable[[sqlite3.Connection], None] | None = None,
++    before_commit: Callable[[], None] | None = None,
+ ) -> RestoreResult:
+     """Put a trashed row back under its original id (§7.3.4, §9.3).
+ 
+@@ -2626,6 +2740,8 @@
+ 
+     _begin(connection)
+     try:
++        if locked_guard is not None:
++            locked_guard(connection)
+         meta = _metadata(connection)
+         ids = [int(row["id"]) for row in targets]
+         _refuse_if_unsupported(connection, meta, ids=ids)
+@@ -2675,6 +2791,8 @@
+             stamp=stamp,
+         )
+         _refuse_if_unsupported(connection, meta, ids=ids)
++        if before_commit is not None:
++            before_commit()
+         connection.commit()
+         return RestoreResult(
+             ids=tuple(int(record["id"]) for record in restored),

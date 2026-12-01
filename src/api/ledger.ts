@@ -1,5 +1,6 @@
 /** /api/ledger/* 的型別化端點（契約 §3、§4）。前端只透過這裡呼叫後端。 */
 import type * as L from "../types/ledger";
+import type { HistoryPage, HistoryQuery, PortalCapabilities } from '../types/portal';
 import { request } from "./client";
 
 const get = <T>(p: string, query?: Record<string, any>) => request<T>("GET", p, { query });
@@ -10,6 +11,19 @@ const del = <T>(p: string, body?: unknown) => request<T>("DELETE", p, { body });
 const e = encodeURIComponent;
 
 export const api = {
+  portalAccounts: () => get<import('../ui/account-pages').AccountsData>('/portal/accounts'),
+  portalAccountWrite: (path:string,body:unknown) => post<{status:string;id:string}>(`/portal/${path}`,body),
+  portalAccountPreview: (kind:'opening'|'reconcile',body:unknown) => post<import('../ui/account-pages').BalancePreview>(`/portal/${kind}/preview`,body),
+  portalTransfer: (body:L.CreateTransferRequest) => post<{status:'created'|'duplicate';legs:L.Transaction[];fee_id:number|null}>('/portal/transfers',body),
+  portalMetadata: () => get<import('../ui/metadata-pages').Metadata>('/portal/metadata'),
+  portalManage: (kind:'categories'|'tags',action:'create'|'update'|'delete',body:unknown) => post<{status:string;id:string}>(`/portal/${kind}/${action}`,body),
+  portalReport: (from:string,to:string) => get<import('../ui/portal-pages').PortalReport>('/portal/report',{from,to}),
+  portalSettings: () => get<import('../ui/portal-pages').PortalSettings>('/portal/settings'),
+  portalTrash: () => get<{rows:import('../ui/portal-pages').TrashItem[]}>('/portal/trash'),
+  portalHistory: (id:number) => get<{history:import('../ui/portal-pages').Change[]}>(`/portal/transactions/${id}/history`),
+  portalMutate: (id:number,action:'update'|'delete'|'restore',body:unknown) => post<{action:string;ids:number[];version:number|null}>(`/portal/transactions/${id}/${action}`,body),
+  capabilities: () => get<PortalCapabilities>('/capabilities'),
+  history: (query: HistoryQuery) => get<HistoryPage>('/history', query),
   /* ---------- 讀取 §3 ---------- */
   catalog: () => get<L.Catalog>("/catalog"),
   overview: (month?: L.ISOMonth) => get<L.Overview>("/overview", { month }),

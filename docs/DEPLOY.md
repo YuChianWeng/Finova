@@ -1,12 +1,14 @@
 # 部署：把記帳頁掛到財富儀表板的 `/finance`
 
+> 現行私網版走 Tailscale HTTPS、owner bearer 與 SQLite v2，已開放收支、首頁／報表／設定、分類／標籤管理、台幣轉帳／卡費／手續費及整組修正。帳戶管理、期初／餘額與對帳亦已開放，最新發布與驗收見 [帳戶與對帳交付](ACCOUNTS-BATCH.md)。`npm run build` 輸出 `dist-ios-pwa/`；正式組裝、升級及同 schema 回退流程見 [程式更新流程](PORTAL-BATCH.md)；原結構遷移記錄見 [OWNER-V2](OWNER-V2.md)。v1→v2 transition 只能執行一次；之後不能使用 v1 runtime 或還原舊帳本作一般程式回退。以下內容保留給 `npm run build:full-api` 的 Next.js／Cloudflare Access 參考方案。
+
 依 FRONTEND-CONTRACT §0 F-2、F-3、§6、§8 與 TECH-SPEC §13.1：記帳頁和財富儀表板在**同一個網站**，頁面在 `/finance`，API 在同源的 `/api/ledger/*`，全部由同一個 Cloudflare Access application 保護。
 
 ## 0. 上線前提（先看這段）
 
 | 條件 | 為什麼 |
 |---|---|
-| 後端 `/api/ledger/*` 已在同一個網域上線，至少有 `GET /catalog`、`/overview`、`/accounts`、`/transactions` | 正式建置（`npm run build`）**不含 mock**。後端還沒好就切到正式的 `/finance`，每一頁都會顯示錯誤 |
+| 後端 `/api/ledger/*` 已在同一個網域上線，至少有 `GET /catalog`、`/overview`、`/accounts`、`/transactions` | 完整 API 參考建置（`npm run build:full-api`）**不含 mock**。後端還沒好就切到正式的 `/finance`，每一頁都會顯示錯誤 |
 | 財富儀表板原本的 `/finance`、`/finance/accounts`、`/finance/reviews` 已搬到別的路徑（建議 `/wealth/...`），或確定要被記帳頁取代 | 兩邊都要用 `/finance/*`，不能同時存在 |
 | Cloudflare Access 同一個 application 涵蓋 `/finance*` 和 `/api/ledger*`（或整個網域） | 前端在 401 或被導向時會跳到 `/cdn-cgi/access/login?redirect_url=…`，這要求頁面和 API 共用同一個 Access session |
 
@@ -85,7 +87,7 @@ export default {
    ```bash
    npm ci
    npm test
-   npm run build
+   npm run build:full-api
    ```
    確認 `dist/` 裡沒有 mock 資料（`grep -rl Wallet_TWD dist/` 應該沒有結果）。
 3. **staging**：把 `dist/` 複製到財富儀表板的 `public/finance-spa/`，加上 rewrite／headers，部署到 staging 網域。

@@ -117,9 +117,12 @@ export type Transaction = {
     leg: "out" | "in";
     counterpart: { transaction_id: number; account_key: string; account_name: string; amount: Money };
     fee: Money | null;
+    fee_id?: number;
+    fee_category_key?: string;
   } | null;
   recurring_rule_id: string | null;
   balance_after: Money | null;          // 只有篩選單一帳戶、且該帳戶已設定期初時才有值
+  linked_fee?: boolean;
   is_pending_sync?: boolean;            // 只在前端離線佇列中使用，不會由後端回傳
   statement?: StatementRef | null;      // v1.1 提案（issue #15）：已配對到信用卡帳單的哪一行；v1.0 後端不回傳＝null
   created_at: ISODateTime;

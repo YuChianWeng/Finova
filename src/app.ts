@@ -8,6 +8,8 @@ import { openRemind, refreshRemind, bindRemind } from "./ui/remind";
 import { onWideChange } from "./lib/layout";
 import { LedgerError } from "./api/client";
 import { api } from "./api/ledger";
+import { SANDBOX_AUTH, sandboxState } from './api/sandbox-auth';
+import { IOS_PWA } from "./ios-mode";
 
 export type View<D = any> = {
   load?: (r: Route) => Promise<D>;
@@ -58,6 +60,7 @@ export function effTheme() { const t = document.documentElement.dataset.theme; i
 export function setTheme(t: string) { if (t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; store.set("fin-theme", t); shell(); rerender(); }
 
 export function shell() {
+  if (IOS_PWA) return; // The private entry point has its own navigation and never loads legacy views.
   const r = page.route; if (!r) return;
   const act = navKey(r);
   // 連線狀態：設定圖示上的小點（離線＝橘、有待同步＝藍），文字放進 aria-label／tooltip
@@ -89,6 +92,7 @@ export function shell() {
 }
 function banners() {
   const out: string[] = [];
+  if (SANDBOX_AUTH) out.push(`<div class="callout banner" role="status" data-sandbox-auth="${sandboxState.authenticated ? 'authenticated' : 'signed-out'}"><div><b>本機可拋棄沙盒</b> · ${sandboxState.authenticated ? '已登入（短效 session）' : '尚未登入，僅可檢視'} · 不是正式帳本</div><button class="btn sm" data-a="${sandboxState.authenticated ? 'sandbox-logout' : 'sandbox-login'}">${sandboxState.authenticated ? '登出沙盒' : '登入沙盒'}</button></div>`);
   if (app.authExpired) out.push(`<div class="callout warn banner" role="alert">${ic("alert")}<div><b>登入已過期</b>，未送出的表單已暫存，重新登入後會自動還原。</div><button class="btn sm p" data-a="relogin">重新登入</button></div>`);
   if (!app.online) out.push(`<div class="callout warn banner" role="status">${ic("clock")}<div>離線中${app.cachedAt ? `，資料時間 ${new Date(app.cachedAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Taipei" })}` : ""}。可以照常記帳，連線後自動同步；編輯、刪除與對帳暫時停用。</div></div>`);
   else if (app.cachedAt) out.push(`<div class="callout warn banner" role="status">${ic("clock")}<div>目前顯示快取資料（${new Date(app.cachedAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Taipei" })}）。</div><button class="btn sm" data-a="retry">重新整理</button></div>`);

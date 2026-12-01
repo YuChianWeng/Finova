@@ -26,6 +26,13 @@ jobs:
           node-version: 22
           cache: npm
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install core test dependencies
+        run: python -m pip install -r backend/requirements-test.txt
+
       - name: Install
         run: npm ci --no-audit --no-fund
 
@@ -35,14 +42,23 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build (production, no mock)
+      - name: Test (synthetic v1 runtime)
+        run: npm run test:runtime
+
+      - name: Test (shared v2 core and legacy queue bridge)
+        run: npm run test:core
+
+      - name: Build (integrated private portal, no mock)
         run: npm run build
 
       - name: Production bundle must not include mock data
         run: |
-          if grep -rl "MOCK_NOW\|mocks/fixtures" dist/assets/*.js; then
+          if grep -rl "MOCK_NOW\|mocks/fixtures" dist-ios-pwa/assets/*.js; then
             echo "::error::mock code found in production bundle"; exit 1
           fi
+
+      - name: Build (full API reference)
+        run: npm run build:full-api
 
       - name: Build (single-file preview with mock)
         run: npm run build:preview
@@ -52,5 +68,6 @@ jobs:
           name: finova-dist
           path: |
             dist/
+            dist-ios-pwa/
             dist-preview/finova-preview.html
           retention-days: 14

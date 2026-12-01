@@ -2,6 +2,18 @@
 
 <h1 align="center">Finova 記帳</h1>
 
+> **目前正式範圍（2026-12-01 11:15，台北）**：原入口已開放台幣收支、首頁、區間報表、設定、歷史與修正、分類／標籤、轉帳／繳卡費／手續費、複製／連續新增。本批再開帳戶新增／改名／封存／恢復、信用卡日期與額度設定、期初預覽與確認、帳面餘額、近 30 日數字及對帳。詳見 [帳戶與對帳交付](docs/ACCOUNTS-BATCH.md)。帳戶刪除／合併、跨幣別、信用卡刷卡／帳單計算、搜尋／CSV、預算及週期交易仍待接續。下面完整 API／mock 圖片不能當作正式開放清單。
+>
+> **驗收進度**：上一批六項使用者已全部回報通過。本批工程驗證、發布及使用者驗收皆已完成；未設定期初的帳戶維持未知。
+>
+> `npm run build` 現在預設建置整合私網版到 `dist-ios-pwa/`；完整 API 參考版改用 `npm run build:full-api`。正式整合、驗證與同入口替換方式見 [整合記帳說明](docs/INTEGRATED-PORTAL.md)。
+>
+> 最新整理見 [目前進度](docs/PROGRESS.md)，公開資料邊界見 [隱私與本機設定](docs/PRIVACY.md)。
+>
+> 後續全部功能的相依、交付順序及驗收條件見 [功能推進計畫](docs/ROADMAP.md)；R1 的日期／帳戶歷史查詢契約見 [歷史 API](docs/HISTORY-API.md)。
+>
+> 正式 web 新交易已使用共用核心及跨版本防重複橋接；來源見 [backend](backend/README.md)。其餘 CLI／MCP／intake 目前保留已驗證的舊格式相容期，統一工作見 [consumer 矩陣](docs/CONSUMER-MATRIX.md)。
+
 <p align="center">給學生與小資族的個人記帳 App：帳戶總覽、每日明細、報表、預算、存錢目標與對帳，深色／淺色主題，手機與桌面都能用。</p>
 
 <p align="center">
@@ -160,7 +172,7 @@ npm run typecheck
 
 ```bash
 VITE_API_TARGET=https://你的網站 npm run dev:api   # 不載入 mock，/api 轉送到後端
-npm run build                                    # 正式版輸出到 dist/（不含 mock）
+npm run build:full-api                           # 完整 API 參考版輸出到 dist/（不含 mock）
 ```
 
 部署到財富儀表板的 `/finance`（路由衝突、SPA fallback、service worker scope、快取標頭、Cloudflare Access、上線與回滾）請看 **[docs/DEPLOY.md](docs/DEPLOY.md)**。後端 `/api/ledger/*` 上線前不要切換正式的 `/finance`。

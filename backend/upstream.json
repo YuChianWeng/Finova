@@ -1,0 +1,68 @@
+{
+  "source": "pinned finance-core source snapshot (local deployment path omitted)",
+  "captured_at": "2026-11-30",
+  "source_sha256": {
+    "finance_core/__init__.py": "4f8ca1e494bf89698ac261be948cc9baf3fc34ab96e235eada566b6e1270a1b3",
+    "finance_core/__main__.py": "d0acb0026935564e2b94280bb1865c966de7c4e4295f1023a8a9fde422834e46",
+    "finance_core/db.py": "a5f05e56be2feb2eddb65fa3b58b0bb0c2aeece982a8507575b8f8c7b97f979c",
+    "finance_core/errors.py": "88537275da5df07399fb8c7572ca43c15f7869522983e3a7d0b42349e473d371",
+    "finance_core/migrate.py": "0d3f5dcf265a4117178d6187dee1331d6d6fb0e8b33641ecdeac8872dfe5b502",
+    "finance_core/schema_v1.py": "e0be8b8d01301b9d05e9387f8c43aca3f9591f90f7e5f525bbd8ce14c6712c1c",
+    "finance_core/schema_v2.py": "faabb95616a1e10bb36f0d1f708834934f7a72bd7750c7c990e550cf8e7524a6",
+    "finance_core/write.py": "3c75522197237e2767333944780c0e77219e9685f6831aa7813ed5f4e87fb411",
+    "ledger_api/__init__.py": "fa5eb316a60d44ccea1934a9c72e82fcabefd1b3846a98607bdfd4adc1a803cb",
+    "ledger_api/__main__.py": "0bed0176607e920f3fad9e16617d95ddc004c5aeca5690aed2820cc243cb6859",
+    "ledger_api/browser_auth.py": "f3c9b63b9f8ea1d4f39ebf7f8300bcc6bc56279324221e8bf0e3a1ceaef5a7e6",
+    "ledger_api/cf_access.py": "f8edfa6be2ab115def1a3b71ad58e93e7378926965410c8ce95cbddcbe3a4c63",
+    "ledger_api/config.py": "9a98758e56db9c659a9ee462278cce110659fbb5a673702544cc75f31ddd3b3e",
+    "ledger_api/cursor.py": "563c4f5b016e15fbe4d3d1a82700ddd39cf8280bd8306d4cdf2a42b7cfc54a13",
+    "ledger_api/db.py": "4d90af4dc445a5b784ba9a1e119d6cb3e5ad8a4d698cdf9537463fb88809be3e",
+    "ledger_api/errors.py": "5abdbb2ef4a68b2688ccfa48b9a7885a5a6aa0d9ad60d9deac6050f2f8f3da16",
+    "ledger_api/integrity.py": "7ffe754387362e36a82a758fbe39b7647c9096c30b5fadbf6ce5b1b327b66321",
+    "ledger_api/meta.py": "bb122c081516ee11452e4675b72de4fd023bb9a2110cb5e6a6d3c50cfbb2810e",
+    "ledger_api/money.py": "27ab819a2926b39b2f4f8fa96670bf70638ac747d21fd2516b64f593b3c1e2e0",
+    "ledger_api/params.py": "361a7f6962e9d5ae68bccd29435a8a6f422ccbb85a9b55c0ec198f2ba81bd147",
+    "ledger_api/paths.py": "3c092d7af8ac8b68f177728be6df4367c50211c6484e8690d2c966d8801881b6",
+    "ledger_api/planning.py": "918886f855f9019649c1ad88f1346dc1a8270553457404131f793a08044548bd",
+    "ledger_api/reporting.py": "4415f573136a62be7e625148559e9f228869108c27929ab5cb539e3e65468dcb",
+    "ledger_api/reports.py": "54f3e5c1e090ce9e4ac35b9fa40c3cca3aeb8358dd0d63c37004d30700fb3eba",
+    "ledger_api/router.py": "6e91c42c20530e2f85a663f9d1debf4ca4fe1586da451d678f78e6e951592967",
+    "ledger_api/serialize.py": "f464e955df5fc16ce4abe2fff0c35678c0213915a676c0356c0c11e2c0e3a86f",
+    "ledger_api/server.py": "046c1eb8d5a29159748df2296a5d0827292edf040c1e3ba60f45c8cda148bdab",
+    "ledger_api/service.py": "841468e33d445da4da2eb74303e5e40e2d0f1c64c04c8f1880cae28cc750ad9e",
+    "ledger_api/static.py": "8b232e60c345077c4eba711fbb2611c1289caeb8d59a83f60e6f744c2dd7691d",
+    "ledger_api/timeutil.py": "34ae7405b25015b648ff1c3151d821bd86a1249c11f07adb8cca79a48d582466",
+    "ledger_api/write_db.py": "7edd6350411e94ef9915c6083836fa580d42710e033fea5bbc4b7628a29dd753",
+    "ledger_api/write_router.py": "ce22c40d56024b0d2d77066a3c9b1d786d63c8a0c6707a9bf5324a43026f8a61",
+    "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/conftest.py": "327e9cad47983e029badbf09a0334c57e85dc291cb1fbda9e0e4170986a6c819",
+    "tests/ledger_support.py": "1c324152e673f78f8d9c9089bf03ca50a06cf21c4c1d654858f677445989f07e",
+    "tests/test_write_core.py": "efeef7d9d7b96065d5bbe1e3f19768b1d234c8d671a0ef22c4215b322d619c00",
+    "tests/test_write_lifecycle.py": "00d734b8f1383d55bcbbc56db9770a016af54af749ca04cdcad18a57dfa29030",
+    "tests/test_migrate.py": "50949f713b18bfd547b1afc279420b13229bb9cec7c768b9b5c41981c111335c",
+    "tests/fixtures/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fixtures/make_fixture_db.py": "6754dd378e709072c093e3e36edfd17df616f50bde1ac64cedf9b0a3b6dffea3"
+  },
+  "local_changes": [
+    "finance_core/write.py: optional create replay guard, lifecycle scope guards under the write lock, and pre-commit gate callbacks; core retains all writes and commit/rollback",
+    "finance_core: owner metadata audit/revisions and atomic transfer fee lifecycle; optional transfer gate callbacks; upstream default fee policy remains unchanged",
+    "finance_core/accounts_write.py: explicit account revisions, opening previews and locked reconciliation; schema unchanged",
+    "finance_core/write.py: opt-in complete existing transfer replay after account archive; fresh keys still require active accounts"
+  ],
+  "production_connected": false,
+  "local_source_sha256": {
+    "finance_core/write.py": "152d743e06ff48d7cb7bc72fcd16cdefe12dbc1c91fad7e377ae2925554a8e57",
+    "finance_core/schema_v2.py": "f26e39b33547f21aea715f2cf3b323d5821c8487c24b4c8e54bf36b4ab7264e7",
+    "tests/test_write_core.py": "8ad97437b104533094ecea94b3144259666c6bb68ce2b2b3dc12b2c09b6d567d",
+    "tests/test_write_lifecycle.py": "0136ef447c2031ffd5a256c4b67451b75cf6524e9d95891f50bdffa209d88e0a"
+  },
+  "patch_sha256": "a55bcbb2434d2f4c2ff9add005ec8acee78ca5cc5c0be45accf064d4ec7d9c2c",
+  "local_additions_sha256": {
+    "finance_core/metadata_write.py": "16f2aad1b10e4956616043c6a071820c28e28a6322c1a00bfddba29a5f7a3012",
+    "finance_core/accounts_write.py": "58ddbebcb5c20487393e804b57118c7fb010f3196db5b2a3fbe9f4269bf2c8ce"
+  },
+  "privacy_redactions": [
+    "Deployment-specific account keys and client identifiers are public placeholders; private packaging restores the local bindings.",
+    "Synthetic test actors use fixture@example.test. No financial records or credentials are included."
+  ]
+}

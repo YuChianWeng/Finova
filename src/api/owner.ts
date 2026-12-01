@@ -1,0 +1,100 @@
+/* Finova instance PWA only. No storage, cookies, renewal or cross-origin transport. */
+const BASE = '/api/ledger';
+const AUTH = BASE + '/auth/';
+const reads = new Set([BASE + '/catalog', BASE + '/capabilities', BASE + '/transactions', BASE + '/transactions?limit=25&types=expense']);
+const portalRead = (path: string) => {
+  if (/^\/api\/ledger\/portal\/(settings|trash|metadata|accounts)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/history$/.test(path)) return true;
+  if (!path.startsWith(BASE+'/portal/report?') || path.length>180) return false;
+  const pairs=[...new URLSearchParams(path.slice(path.indexOf('?')+1))];
+  return pairs.length===2 && new Set(pairs.map(([k])=>k)).size===2 && pairs.every(([k,v])=>['from','to'].includes(k)&&/^\d{4}-\d{2}-\d{2}$/.test(v));
+};
+const sessionEvent = 'finova-owner-change';
+type Grant = { value: string; until: number; monotonicUntil: number };
+let active: Grant | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let revision = 0;
+
+export const ownerChange = sessionEvent;
+export const ownerActive = () => !!active && Date.now() < active.until && performance.now() < active.monotonicUntil;
+export function lockOwner() {
+  revision++;
+  active = null;
+  clearTimeout(timer);
+  window.dispatchEvent(new Event(sessionEvent));
+}
+
+function exactFetch(path: string, method: string, body: unknown, grant: Grant | null, signal?: AbortSignal) {
+  const origin = location.origin;
+  const url = new URL(path, origin);
+  if (location.protocol !== 'https:' || !window.isSecureContext || url.origin !== origin || url.hash ||
+      url.username || url.password || url.pathname + url.search !== path || !path.startsWith(BASE + '/')) {
+    throw new Error('Finova requires its exact HTTPS API origin');
+  }
+  const write = method === 'POST';
+  return fetch(url, { method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
+    // WebKit can serialize POST Origin as null under the document's no-referrer policy.
+    ...(write ? { referrerPolicy: 'strict-origin' as const } : {}),
+    headers: { Accept: 'application/json', ...(grant ? { Authorization: 'Bearer ' + grant.value } : {}),
+      ...(write ? { 'Content-Type': 'application/json', 'X-Ledger-CSRF': '1' } : {}) },
+    body: write ? JSON.stringify(body) : undefined,
+    signal: signal ?? (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10000) : undefined),
+  });
+}
+
+async function authenticatedFetch(path: string, method: string, body?: unknown, signal?: AbortSignal) {
+  if (!ownerActive() || !active || !navigator.onLine) throw new Error('Finova is locked or offline');
+  const grant = active;
+  const res = await exactFetch(path, method, body, grant, signal);
+  if (grant !== active || !ownerActive()) throw new Error('Finova is locked');
+  if (res.status === 401) lockOwner();
+  return res;
+}
+
+export function ownerLedgerFetch(path: string, method: string, body?: unknown, signal?: AbortSignal) {
+  const history = path.startsWith(BASE + '/history?') && path.length <= 1820 && (() => {
+    const query = new URLSearchParams(path.slice(path.indexOf('?') + 1));
+    const keys = [...query.keys()];
+    return keys.includes('from') && keys.includes('to') && new Set(keys).size === keys.length &&
+      keys.every(k => ['from', 'to', 'limit', 'account', 'cursor'].includes(k));
+  })();
+  if (!(method === 'GET' && (reads.has(path) || portalRead(path) || history || /^\/api\/ledger\/transactions\/[1-9][0-9]{0,15}$/.test(path))) &&
+      !(method === 'POST' && (path === BASE + '/transactions' || path === BASE+'/portal/transfers' || /^\/api\/ledger\/portal\/(?:accounts\/(?:create|update)|(?:opening|reconcile)\/(?:preview|confirm))$/.test(path) || /^\/api\/ledger\/portal\/(categories|tags)\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/(update|delete|restore)$/.test(path)))) throw new Error('Unknown Finova endpoint');
+  return authenticatedFetch(path, method, body, signal);
+}
+
+export async function loginOwner(credential: string) {
+  if (!navigator.onLine) throw new Error('Finova is offline');
+  const turn = ++revision, requested = Date.now(), monotonic = performance.now();
+  const res = await exactFetch(AUTH + 'login', 'POST', { credential }, null);
+  if (!res.ok) throw new Error('Finova login refused');
+  const reply = await res.json();
+  const d = reply?.data;
+  if (reply?.version !== 1 || d?.authenticated !== true || typeof d.access_token !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(d.access_token) || !Number.isInteger(d.expires_in) || d.expires_in < 1 || d.expires_in > 900) {
+    throw new Error('Invalid Finova login reply');
+  }
+  if (turn !== revision) return;
+  const until = requested + d.expires_in * 1000;
+  active = { value: d.access_token, until, monotonicUntil: monotonic + d.expires_in * 1000 };
+  clearTimeout(timer);
+  if (!ownerActive()) { lockOwner(); return; }
+  timer = setTimeout(lockOwner, Math.max(0, until - Date.now()));
+  window.dispatchEvent(new Event(sessionEvent));
+}
+
+export async function checkOwner() {
+  if (!ownerActive() || !active) return;
+  const grant = active;
+  try {
+    const res = await authenticatedFetch(AUTH + 'session', 'GET');
+    if (!res.ok || (await res.json())?.data?.authenticated !== true) throw new Error('Invalid Finova session');
+  } catch { if (grant === active && navigator.onLine) lockOwner(); }
+}
+
+export async function logoutOwner() {
+  const grant = ownerActive() ? active : null;
+  lockOwner();  // invalidate this page before the network await
+  if (!grant || !navigator.onLine) return false;
+  const res = await exactFetch(AUTH + 'logout', 'POST', {}, grant);
+  return res.status === 401 || (res.ok && (await res.json())?.data?.authenticated === false);
+}

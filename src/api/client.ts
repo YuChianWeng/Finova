@@ -2,6 +2,9 @@
  * HTTP 核心：回應信封、錯誤碼、503 自動重試、登入過期偵測（契約 §1.1、§5、§6）。
  */
 import type { ApiFailure, ApiSuccess, ErrorCode } from "../types/ledger";
+import { SANDBOX_AUTH } from './sandbox-auth';
+import { IOS_PWA } from '../ios-mode';
+import { ownerLedgerFetch } from './owner';
 
 export const API_BASE = "/api/ledger";
 
@@ -75,7 +78,9 @@ export const RETRY_DELAYS = [400, 1200]; // 503 自動重試 2 次（指數退�
 export type RequestOptions = { query?: Query; body?: unknown; signal?: AbortSignal; raw?: boolean; retries?: number[] };
 
 export async function request<T>(method: string, path: string, opt: RequestOptions = {}): Promise<T> {
-  const delays = opt.retries ?? RETRY_DELAYS;
+  // PWA retries must re-enter its local authorization/queue gate, not sleep
+  // here and send a new request after a manual lock.
+  const delays = IOS_PWA ? [] : (opt.retries ?? RETRY_DELAYS);
   for (let attempt = 0; ; attempt++) {
     try {
       return await once<T>(method, path, opt);
@@ -94,10 +99,12 @@ async function once<T>(method: string, path: string, opt: RequestOptions): Promi
   }
   let res: Response;
   try {
-    res = await fetch(API_BASE + path + qs(opt.query), {
+    const url = API_BASE + path + qs(opt.query);
+    res = import.meta.env.MODE === "ios-pwa" ? await ownerLedgerFetch(url, method, opt.body, opt.signal) : await fetch(url, {
       method,
       credentials: "same-origin",
-      headers: { Accept: "application/json", ...(opt.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      headers: { Accept: "application/json", ...(opt.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(SANDBOX_AUTH && method !== 'GET' ? { 'Content-Type': 'application/json', 'X-Ledger-CSRF': '1' } : {}) },
       body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined,
       signal: opt.signal,
       redirect: "follow",

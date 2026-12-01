@@ -1,0 +1,4 @@
+# A unified diff's blank context line contains its required space prefix.
+backend/patches/*.patch whitespace=-blank-at-eol
+# Preserve pinned vendor bytes, including the upstream EOF layout.
+backend/vendor/** whitespace=-blank-at-eof
