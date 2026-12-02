@@ -94,6 +94,11 @@ def verify_portal(runtime,writes):
             code,headers,body=old.probe('/api/ledger/portal/account-cleanup/'+action,'POST')
             assert code==403 and json.loads(body)['error']['code']=='FORBIDDEN'
             assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/bulk_edit.py').is_file():
+        for action in ('preview','confirm'):
+            code,headers,body=old.probe('/api/ledger/portal/bulk-edit/'+action,'POST')
+            assert code==403 and json.loads(body)['error']['code']=='FORBIDDEN'
+            assert headers['cache-control']=='private, no-store'
 
 
 def verify_search_proof(runtime,proof):
@@ -131,6 +136,15 @@ def verify_cleanup_proof(runtime,proof):
         evidence=proof['engines'][engine]
         assert evidence['phases']>=22 and evidence['account_cleanup_batch']
         assert all(evidence[k] for k in ('empty_preview','typed_confirmation','lost_cleanup_ack_same_key','empty_restore','merge_preview','merge_preserves_ids','merge_restore','changed_restore_refused','blocked_dependencies','no_financial_rows','offline_disabled','logout_deep_link_locked'))
+        if (runtime/'finova_bridge/account_merge.py').is_file():
+            assert all(evidence['advanced_merge'][key] for key in
+                       ('opening_combined','alias_preserved','transfer_fee_group','self_transfer_refused','restored_openings'))
+        if (runtime/'finova_bridge/account_delete.py').is_file():
+            assert all(evidence['account_delete'][key] for key in
+                       ('whole_group','counterparty_preview','expense_summary','restore_original_ids','expiry_partition'))
+        if (runtime/'finova_bridge/bulk_edit.py').is_file():
+            assert all(evidence['bulk_edit'][key] for key in
+                       ('category','add_tag','remove_tag','selected_only','lost_ack_same_key'))
 
 
 def main():

@@ -283,6 +283,102 @@ async function main() {
     listingAck=response('GET','portal/account-operations');await page.getByRole('link',{name:'刪除／合併與復原',exact:true}).click();await envelope(await listingAck,200);ack=response('POST','portal/account-cleanup/preview');await page.locator('[data-a=account-cleanup-restore][data-key="'+second.id+'"]').click();p=(await envelope(await ack,200)).data;assert(!p.can_confirm&&p.blockers.some(s=>s.includes('後續變更')));assert.equal(await page.locator('#account-cleanup-confirm-form').count(),0);await shot('cleanup-restore-blocked');
     step='accounts with confirmed opening expose blockers instead of execution';
     f=page.locator('#account-cleanup-form');await f.getByLabel('操作方式',{exact:true}).selectOption('empty');await f.getByLabel('來源帳戶',{exact:true}).selectOption('CleanupBlocked');p=await preview();assert(!p.can_confirm&&p.blockers.some(s=>s.includes('期初')));assert.equal(await page.locator('#account-cleanup-confirm-form').count(),0);
+    if(await f.locator('option[value=merge-linked]').count()){
+      step='advanced merge shows shared opening and groups transfer and fee';
+      await f.getByLabel('操作方式',{exact:true}).selectOption('merge-linked');
+      await f.getByLabel('來源帳戶',{exact:true}).selectOption('LinkedSource');
+      await f.getByLabel('合併目標',{exact:true}).selectOption('LinkedOther');
+      p=await preview();assert(!p.can_confirm&&p.blockers.some(s=>s.includes('同帳戶')));
+      await f.getByLabel('合併目標',{exact:true}).selectOption('LinkedTarget');
+      p=await preview();assert(p.can_confirm&&p.transactions===3&&p.moved_transactions===2);
+      assert.equal(p.opening.combined,'300.75');assert.deepEqual(p.aliases,['合成進階別名']);
+      assert.deepEqual(p.rows.map(r=>[r.type,r.leg,r.fee,r.moves]),[['transfer','out',false,true],['transfer','in',false,false],['expense',null,true,true]]);
+      await page.getByText('合併期初 NT$ 300.75',{exact:true}).waitFor();
+      await page.getByText('查看預覽紀錄（3 筆）',{exact:true}).click();await page.getByText('維持原帳戶',{exact:true}).waitFor();
+      await shot('advanced-merge-preview');
+      listingAck=response('GET','portal/account-operations');
+      const mergedAccounts=response('GET','portal/accounts');
+      await confirm('合成進階來源','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;
+      const after=(await envelope(await mergedAccounts,200)).data.accounts;
+      assert.equal(after.find(a=>a.id==='LinkedTarget').opening_amount,'300.75');assert(!after.find(a=>a.id==='LinkedSource'));
+      await settled();
+      step='advanced restore restores the two original opening amounts';
+      const advanced=listing.rows.find(r=>r.source==='LinkedSource'&&r.kind==='merge-linked');assert(advanced);
+      const restoredAccounts=response('GET','portal/accounts');
+      const restored=await restore(advanced.id,'合成進階來源');
+      assert.equal(restored.opening.target,'200.5');assert.deepEqual(restored.rows.map(r=>r.id),p.rows.map(r=>r.id));
+      const restoredRows=(await envelope(await restoredAccounts,200)).data.accounts;
+      assert.equal(restoredRows.find(a=>a.id==='LinkedSource').opening_amount,'100.25');
+      assert.equal(restoredRows.find(a=>a.id==='LinkedTarget').opening_amount,'200.5');
+      facts.advanced_merge={opening_combined:true,alias_preserved:true,transfer_fee_group:true,self_transfer_refused:true,restored_openings:true};
+    }
+    if(await f.locator('option[value=delete-linked]').count()){
+      step='expired account operations stay separate from restorable entries';
+      await page.getByText('到期紀錄（1 筆）',{exact:true}).click();
+      await page.getByText(/合成先前到期/).waitFor();
+      assert.equal(await page.locator('details').filter({hasText:'合成先前到期'}).getByRole('button',{name:'預覽復原'}).count(),0);
+      step='delete account and complete transfer group after typed preview';
+      await f.getByLabel('操作方式',{exact:true}).selectOption('delete-linked');
+      assert.equal(await f.getByLabel('合併目標',{exact:true}).count(),0);
+      await f.getByLabel('來源帳戶',{exact:true}).selectOption('DeleteSource');
+      p=await preview();
+      assert(p.can_confirm&&p.transactions===5);assert.deepEqual(p.deleted_totals,{income:'0',expense:'15'});
+      assert.deepEqual([...new Set(p.rows.map(row=>row.account_name))].sort(),['合成刪除來源','合成刪除對手'].sort());
+      const deletionTable=page.locator('#account-cleanup-plan table');
+      assert.equal(await deletionTable.locator('thead th').last().textContent(),'受影響帳戶');
+      assert((await deletionTable.locator('tbody td').allTextContents()).includes('合成刪除對手'));
+      listingAck=response('GET','portal/account-operations');
+      await confirm('合成刪除來源','確認刪除帳戶與交易');
+      listing=(await envelope(await listingAck,200)).data;await settled();
+      assert(!await f.locator('option[value=DeleteSource]').count());
+      assert.equal(listing.expired_count,1);
+      const operation=listing.rows.find(row=>row.source==='DeleteSource'&&row.kind==='delete-linked');assert(operation);
+      step='restore deleted account and original transactions';
+      const restored=await restore(operation.id,'合成刪除來源');
+      assert.deepEqual(restored.rows.map(row=>row.id),p.rows.map(row=>row.id));
+      assert.equal(await f.locator('option[value=DeleteSource]').count(),1);
+      facts.account_delete={whole_group:true,counterparty_preview:true,expense_summary:true,restore_original_ids:true,expiry_partition:true};
+
+      step='select loaded entries for bulk category and tag changes';
+      await bottom.getByRole('link',{name:'每日明細',exact:true}).click();
+      await button('查詢較早紀錄').click();
+      const filters=page.locator('#ios-history-search');
+      await page.waitForFunction(()=>!document.querySelector('#ios-history-search button').disabled);
+      await filters.getByLabel('搜尋名稱／備註').fill('合成批次支出');
+      ack=response('GET','portal/search');await filters.getByRole('button',{name:'查詢',exact:true}).click();
+      assert.equal((await envelope(await ack,200)).data.rows.length,2);
+      await button('批次整理收支').click();
+      const bulk=page.locator('#bulk-edit-form');
+      const bulkPreview=async(action,valueLabel)=>{
+        await bulk.getByLabel('批次操作',{exact:true}).selectOption(action);
+        await bulk.getByRole('checkbox',{name:/合成批次支出0/}).check();
+        await bulk.getByRole('checkbox',{name:/合成批次支出1/}).check();
+        await bulk.locator('#bulk-value').selectOption({label:valueLabel});
+        const ack=response('POST','portal/bulk-edit/preview');
+        await bulk.getByRole('button',{name:'預覽批次整理',exact:true}).click();
+        const plan=(await envelope(await ack,200)).data;
+        assert.equal(plan.affected,2);assert.equal(plan.rows.length,2);
+        await page.getByRole('region',{name:'批次整理確認預覽'}).waitFor();
+        return plan;
+      };
+      await bulkPreview('category','[支出] 合成批次新分類');
+      step='bulk lost acknowledgement retries the identical request';
+      await button('確認批次整理').click();await button('重試原批次請求').waitFor();
+      ack=response('POST','portal/bulk-edit/confirm');await button('重試原批次請求').click();
+      assert.equal((await envelope(await ack,200)).data.status,'duplicate');
+      await page.getByText('已確認更新 2 筆紀錄。',{exact:true}).waitFor();
+      const bulkRequests=requests.filter(r=>r.method()==='POST'&&new URL(r.url()).pathname===api+'portal/bulk-edit/confirm');
+      assert.equal(bulkRequests.length,2);assert.deepEqual(bulkRequests[0].postDataJSON(),bulkRequests[1].postDataJSON());
+      for(const action of ['add-tag','remove-tag']){
+        step='bulk '+action+' from visible selected records';
+        await bulkPreview(action,'合成批次標籤');
+        ack=response('POST','portal/bulk-edit/confirm');await button('確認批次整理').click();
+        assert.equal((await envelope(await ack,200)).data.status,'updated');
+        await page.getByText('已確認更新 2 筆紀錄。',{exact:true}).waitFor();
+      }
+      facts.bulk_edit={category:true,add_tag:true,remove_tag:true,selected_only:true,lost_ack_same_key:true};
+      await tools();await settled();
+    }
     await setOffline(true);assert.equal(await page.locator('#account-cleanup-plan').count(),0);assert(await button('重新讀取帳戶').isDisabled());await setOffline(false);await page.locator('#account-cleanup-form').waitFor();assert.equal(txPosts().length,0);await privateStorage(token);await logout();await page.goto(origin+'/finance/settings/accounts/cleanup');await locked();
     facts.account_cleanup_batch={empty_preview:true,typed_confirmation:true,lost_cleanup_ack_same_key:true,empty_restore:true,merge_preview:true,merge_preserves_ids:true,merge_restore:true,changed_restore_refused:true,blocked_dependencies:true,no_financial_rows:true,offline_disabled:true,logout_deep_link_locked:true};return finish();
   }

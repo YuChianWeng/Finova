@@ -47,3 +47,22 @@ it('blocks new cleanup while device drafts need attention but still permits exac
 it('shows exact two-decimal preview amounts even before currency metadata is loaded',()=>{
  const {tools}=setup();tools.plan={...plan,rows:[{id:1,date:'2026-12-01',type:'expense',merchant:'合成',amount:'9.25'}],transactions:1};expect(tools.render(data,true)).toContain('NT$ 9.25');
 });
+it('shows both sides of an advanced merge and sends the selected target',async()=>{
+ const {tools,service}=setup();tools.kind='merge-linked';tools.target='target';
+ service.portalCleanupPreview.mockImplementationOnce(async b=>({...plan,...b,target_name:'目標',opening:{date:'2026-12-01',source:'-100.25',target:'-200.50',combined:'-300.75'},aliases:['別名'],transactions:2,moved_transactions:1,rows:[
+  {id:1,date:'2026-12-01',type:'transfer',leg:'out',merchant:'轉出',amount:'9.25',moves:true},
+  {id:2,date:'2026-12-01',type:'transfer',leg:'in',merchant:'轉入',amount:'9.25',moves:false},
+ ]}));
+ await tools.preview();expect(service.portalCleanupPreview).toHaveBeenCalledWith(expect.objectContaining({kind:'merge-linked',target:'target'}));
+ const html=tools.render(data,true);expect(html).toContain('合併期初 −NT$ 300.75');expect(html).toContain('來源別名保留在原帳戶');expect(html).toContain('轉帳 · 轉入');expect(html).toContain('維持原帳戶');
+});
+it('shows linked deletion totals and keeps expired entries out of the restore controls',()=>{
+ const {tools}=setup();
+ tools.plan={...plan,kind:'delete-linked',transactions:1,deleted_totals:{income:'0',expense:'4.25'},
+   rows:[{id:1,date:'2026-12-01',type:'expense',merchant:'費用',amount:'4.25',account_name:'<對手>',fee:true}]};
+ tools.operations={rows:[{id:'expired',kind:'delete-linked',source:'source',target:null,source_name:'舊帳戶',target_name:null,
+   created_at:'earlier',purge_after:'later',transactions:1,can_preview_restore:false,expired:true}],retention_days:30,notice:'',expired_count:25};
+ const html=tools.render(data,true);
+ expect(html).toContain('到期紀錄（25 筆）');expect(html).not.toContain('data-key="expired"');
+ expect(html).toContain('支出 NT$ 4.25');expect(html).toContain('&lt;對手&gt;');expect(html).toContain('確認刪除帳戶與交易');
+});

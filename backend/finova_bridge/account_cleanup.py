@@ -8,7 +8,8 @@ from finance_core.errors import WriteError
 from finance_core.metadata_write import KEY
 from ledger_api.timeutil import TAIPEI
 from ledger_api.money import exact_minor
-from . import account_state as state
+from . import account_delete, account_merge, account_state as state
+from finova_v1.errors import ApiError
 from .account_tools import dependency_counts
 
 PREFIX = 'finova.account-operation.v1:'
@@ -16,6 +17,8 @@ OP = re.compile(r'webop:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 MAX_MOVE = 500
 MAX_CONTEXT = 20000
 RETENTION = 30
+MAX_PENDING = 100
+MAX_EXPIRED_SHOWN = 20
 DEPENDENCIES = ('transactions_trash','account_aliases','balance_snapshots','reconciliations','loans','loan_payments','savings_goals','templates','recurring_rules')
 
 
@@ -59,7 +62,10 @@ def stored(c, operation_id):
     try:
         value=json.loads(found[0])
         required={'id','kind','source','target','source_before','source_name','target_name','transaction_ids','created_at','purge_after','restored_at','after_fingerprint'}
-        if type(value) is not dict or set(value)!=required or value['id']!=operation_id or value['kind'] not in ('empty','merge'):
+        if type(value) is not dict or value.get('kind') not in ('empty','merge','merge-linked','delete-linked'):
+            raise ValueError()
+        linked = value['kind']=='merge-linked'
+        if set(value)!=(required | {'moved_ids','target_opening_before'} if linked else required) or value['id']!=operation_id:
             raise ValueError()
         if (not isinstance(value['source'],str) or not isinstance(value['source_before'],dict)
                 or value['source_before'].get('account_key')!=value['source']
@@ -69,6 +75,21 @@ def stored(c, operation_id):
                 or value['restored_at'] is not None and not isinstance(value['restored_at'],str)):
             raise ValueError()
         a.instant(value['created_at']);a.instant(value['purge_after'])
+        if linked:
+            moved, opening = value['moved_ids'], value['target_opening_before']
+            if (not isinstance(value['target'],str) or not isinstance(moved,list)
+                    or any(type(txid) is not int for txid in moved)
+                    or not set(moved) <= set(value['transaction_ids'])
+                    or type(opening) is not list or len(opening)!=2):
+                raise ValueError()
+            day, target_amount = opening
+            source_amount = value['source_before']['opening_balance_minor']
+            if day != value['source_before']['opening_date']:
+                raise ValueError()
+            if day is None and (source_amount is not None or target_amount is not None):
+                raise ValueError()
+            if day is not None and (not isinstance(day,str) or type(source_amount) is not int or type(target_amount) is not int):
+                raise ValueError()
         return value
     except (ValueError,TypeError,KeyError):
         raise WriteError('VALIDATION_ERROR','帳戶整理紀錄需要核對，暫不提供不完整復原') from None
@@ -76,28 +97,36 @@ def stored(c, operation_id):
 
 def listing(c, *, now=None):
     now=now or datetime.now(TAIPEI)
-    result=[]
+    pending=[];history=[]
+    states=state.states(c)
     for (key,) in c.execute('SELECT key FROM meta WHERE substr(key,1,?)=? ORDER BY key',(len(PREFIX),PREFIX)):
         op=stored(c,key[len(PREFIX):])
         if op['restored_at'] is not None:continue
-        active=state.states(c).get(op['source'])
-        eligible=bool(active and active['deleted'] and active['operation_id']==op['id'] and now<a.instant(op['purge_after']))
-        result.append({key:op[key] for key in ('id','kind','source','target','source_name','target_name','created_at','purge_after')}|
-                      {'transactions':len(op['transaction_ids']),'can_preview_restore':eligible})
-    result.sort(key=lambda row:(row['created_at'],row['id']),reverse=True)
-    if len(result)>100:w._invalid('account','最近整理超過 100 筆，請先由管理者核對；未截斷清單')
-    return {'rows':result,'retention_days':RETENTION,'notice':'復原前仍會核對完整關聯；整理後若有後續變更，不能直接回復舊資料。'}
+        active=states.get(op['source'])
+        expired=now>=a.instant(op['purge_after'])
+        eligible=bool(active and active['deleted'] and active['operation_id']==op['id'] and not expired)
+        row={key:op[key] for key in ('id','kind','source','target','source_name','target_name','created_at','purge_after')} | {
+            'transactions':len(op['transaction_ids']),'can_preview_restore':eligible,'expired':expired}
+        (history if expired else pending).append(row)
+    if len(pending)>MAX_PENDING:w._invalid('account','復原期限內的帳戶整理超過 100 筆，請先核對')
+    def sorted_recent(rows):
+        return sorted(rows,key=lambda row:(row['created_at'],row['id']),reverse=True)
+    return {'rows':sorted_recent(pending)+sorted_recent(history)[:MAX_EXPIRED_SHOWN],
+            'pending_count':len(pending),'expired_count':len(history),'retention_days':RETENTION,
+            'notice':'逾期自動移至到期紀錄，不占待復原名額。復原會再次核對帳戶、交易及關聯。'}
 
 
 def preview(c, body, *, now=None):
     now=now or datetime.now(TAIPEI)
     if (type(body) is not dict or set(body)!={'kind','id','target','operation_id'}
-            or body['kind'] not in ('empty','merge','restore') or not isinstance(body['id'],str)
+            or body['kind'] not in ('empty','merge','merge-linked','delete-linked','restore') or not isinstance(body['id'],str)
             or body['target'] is not None and not isinstance(body['target'],str)
             or not isinstance(body['operation_id'],str) or not OP.fullmatch(body['operation_id'])):
         w._invalid('request','帳戶整理預覽格式錯誤')
     kind=body['kind'];source=a.account(c,body['id']);target=a.account(c,body['target']) if body['target'] else None
     blockers=[];tx=[];op=None
+    linked = kind=='merge-linked'
+    deleting = kind=='delete-linked'
     if kind=='restore':
         op=stored(c,body['operation_id'])
         if not op or op['source']!=body['id'] or op['target']!=body['target'] or op['restored_at']:
@@ -106,29 +135,41 @@ def preview(c, body, *, now=None):
         if not current or not current['deleted'] or current['operation_id']!=op['id']:
             blockers.append('帳戶整理狀態已變更，不能直接復原')
         if now>=a.instant(op['purge_after']):blockers.append('已超過 30 天復原期限；稽核與帳戶識別碼仍保留')
-        for txid in op['transaction_ids']:
-            row=w._fetch_transaction(c,txid)
-            if row is not None:tx.append(row)
+        linked = op['kind']=='merge-linked'
+        deleting = op['kind']=='delete-linked'
+        if deleting:
+            trash=account_delete.trashed(c,op)
+            tx=[w._decode_trash(row) for row in trash]
+            if len(tx)!=len(op['transaction_ids']):
+                blockers.append('待復原交易已變更，不能只復原其中一部分')
+            try:
+                w._check_restore_conflicts(c,trash)
+            except WriteError as error:
+                blockers.append(error.message)
+        else:
+            tx=[row for txid in op['transaction_ids'] if (row:=w._fetch_transaction(c,txid)) is not None]
     else:
         state.ensure_visible(c,body['id'])
         if stored(c,body['operation_id']) is not None:w._invalid('operation_id','整理識別碼已使用，請重新預覽')
         source_counts=dependency_counts(c,body['id'])
-        if any(source_counts[k] for k in DEPENDENCIES):blockers.append('來源有別名、待復原或其他關聯，本批不自動搬移或刪除')
-        if source['opening_date'] is not None or source['opening_balance_minor'] is not None:blockers.append('來源已有期初，須另核對期初與歷史遷移方式')
-        if kind=='empty':
-            if body['target'] is not None:w._invalid('target','空帳戶刪除不可指定合併目標')
-            if source_counts['transactions']:blockers.append('帳戶已有交易，不能使用空帳戶刪除')
+        dependencies = [key for key in DEPENDENCIES if not (linked or deleting) or key!='account_aliases']
+        if any(source_counts[k] for k in dependencies):blockers.append('來源有待復原或其他不能處理的關聯' if linked or deleting else '來源有別名、待復原或其他關聯，本批不自動搬移或刪除')
+        if not (linked or deleting) and (source['opening_date'] is not None or source['opening_balance_minor'] is not None):blockers.append('來源已有期初，須另核對期初與歷史遷移方式')
+        if kind=='empty' or deleting:
+            if body['target'] is not None:w._invalid('target','刪除帳戶不可指定合併目標')
+            if kind=='empty' and source_counts['transactions']:blockers.append('帳戶已有交易，不能使用空帳戶刪除')
+            if deleting and not source_counts['transactions']:blockers.append('此帳戶沒有交易，請使用刪除空帳戶')
         else:
             if not target:w._invalid('target','請選擇合併目標')
             state.ensure_visible(c,body['target'])
             if target['account_key']==source['account_key']:blockers.append('來源與目標不能相同')
             if source['account_group']!=target['account_group'] or source['currency']!=target['currency']:blockers.append('來源與目標須為同類型台幣帳戶')
             if not target['is_active']:blockers.append('目標已封存，請先恢復目標帳戶')
-            if target['opening_date'] is not None or target['opening_balance_minor'] is not None:blockers.append('目標已有期初，須另核對合併起點，不能直接相加')
+            if not linked and (target['opening_date'] is not None or target['opening_balance_minor'] is not None):blockers.append('目標已有期初，須另核對合併起點，不能直接相加')
             target_counts=dependency_counts(c,body['target'])
-            if any(target_counts[k] for k in DEPENDENCIES):blockers.append('目標有別名、待復原或其他關聯，本批不自動遷移')
+            if any(target_counts[k] for k in dependencies):blockers.append('目標有待復原或其他不能搬移的關聯' if linked else '目標有別名、待復原或其他關聯，本批不自動遷移')
             if source_counts['transactions']>MAX_MOVE:blockers.append('來源超過 500 筆，本批不截斷或分批搬移')
-            elif source_counts['transactions']:
+            elif not linked and source_counts['transactions']:
                 moved_ids=[r['id'] for r in a.rows(c,'SELECT id FROM transactions WHERE account_key=? ORDER BY id',(body['id'],))]
                 marks=','.join('?' for _ in moved_ids)
                 for table,column in [('loan_payments','transaction_id'),('reconciliations','adjustment_transaction_id'),('savings_goal_entries','linked_transaction_id'),('recurring_occurrences','transaction_id')]:
@@ -136,7 +177,6 @@ def preview(c, body, *, now=None):
                         blockers.append('來源交易被其他功能連結，本批不搬移此類紀錄')
                         break
                 from .lifecycle import subject
-                from finova_v1.errors import ApiError
                 for row in a.rows(c,'SELECT * FROM transactions WHERE account_key=? ORDER BY id',(body['id'],)):
                     try:
                         subject(c,row['id'])
@@ -147,15 +187,56 @@ def preview(c, body, *, now=None):
                         blockers.append('來源包含轉帳、費用、未確認或其他不支援紀錄；整批不搬移');break
                     tx.append(row)
     ctx=context(c,body['id'],body['target'])
+    opening = None
+    aliases = []
+    moved = {row['id'] for row in tx}
+    if deleting:
+        if kind=='restore':
+            ctx['deleted_transactions']=account_delete.evidence(c,tx,limited=limited)
+        elif not blockers:
+            try:
+                tx=account_merge.plan_rows(c,ctx['transactions'],body['id'],None)
+                evidence=account_delete.evidence(c,tx,limited=limited)
+                ctx['deleted_transactions']=evidence
+                account_merge.validate_references(tx,evidence)
+                if any(evidence.get('balance_evidence',{}).values()):
+                    blockers.append('交易涉及已有餘額快照或對帳的帳戶，須先核對相關紀錄')
+            except (WriteError,ApiError) as error:
+                tx=[]
+                blockers.append(error.message)
+    if linked:
+        source_rows = [row for row in ctx['transactions'] if row['account_key']==body['id']]
+        target_rows = [row for row in ctx['transactions'] if row['account_key']==body['target']]
+        aliases = [row['alias'] for row in ctx['account_aliases'] if row['account_key']==body['id']]
+        if kind=='restore':
+            ctx['linked'] = account_merge.related(c,tx,limited=limited)
+            moved = set(op['moved_ids'])
+            before_date, before_amount = op['target_opening_before']
+            if before_date is not None:
+                source_amount = op['source_before']['opening_balance_minor']
+                opening = {'date':before_date,'source':a.text(source_amount),
+                           'target':a.text(before_amount),'combined':a.text(source_amount+before_amount)}
+        elif not blockers:
+            tx,ctx['linked'],opening,extra = account_merge.preview(c,source,target,source_rows,target_rows,now,limited=limited)
+            blockers.extend(extra)
+            moved = {row['id'] for row in tx if row['account_key']==body['id']}
     if kind=='restore' and a.digest(ctx)!=op['after_fingerprint']:
         blockers.append('整理後帳戶、交易或關聯已有後續變更，不能覆寫；請先核對')
+    account_names = {r['account_key']:r['display_name'] for r in ctx.get('deleted_transactions',{}).get('affected_accounts',[])}
     return {'proof':a.digest({'body':body,'context':ctx,'operation':op}), 'kind':kind,
             'id':body['id'],'operation_id':body['operation_id'],'source_name':source['display_name'],
             'target_name':target['display_name'] if target else None,'can_confirm':not blockers,'blockers':blockers,
             'transactions':len(tx),'rows':[{'id':r['id'],'date':r['date'],'type':r['transaction_type'],
-                 'merchant':r['merchant'] or '', 'amount':a.text(exact_minor(r['amount_minor'],r['amount'],2))} for r in tx],
+                 'merchant':r['merchant'] or '', 'amount':a.text(exact_minor(r['amount_minor'],r['amount'],2))} |
+                 ({'leg':r['transfer_leg'],'fee':r['fee_of_transaction_id'] is not None} if linked or deleting else {}) |
+                 ({'moves':r['id'] in moved} if linked else {}) |
+                 ({'account_name':account_names.get(r['account_key'],r['account_key'])} if deleting else {}) for r in tx],
             'purge_after':op['purge_after'] if op else None,
-            'notice':'空帳戶刪除與合併保留原識別碼及稽核，30 天內可預覽復原。合併只搬移一般收支的帳戶歸屬，原金額、日期與紀錄識別碼保留；不自動計算新期初。'}
+            'notice':('刪除會同時移除對手帳戶的轉帳腿及相關手續費。請核對所有受影響的帳戶；30 天內可整批復原。' if deleting else
+                      '保留原紀錄識別碼、金額與日期。兩腿及手續費一起更新版本，30 天內可預覽復原。'
+                      if linked else '空帳戶刪除與合併保留原識別碼及稽核，30 天內可預覽復原。合併只搬移一般收支的帳戶歸屬，原金額、日期與紀錄識別碼保留；不自動計算新期初。'),
+            **({'opening':opening,'aliases':aliases,'moved_transactions':len(moved)} if linked else {}),
+            **({'deleted_totals':account_delete.balances(tx)} if deleting else {})}
 
 
 def _save(c, key, value, stamp):
@@ -181,20 +262,38 @@ def mutate(c, body, *, now, origin, check_enabled):
         inputs={key:body[key] for key in ('kind','id','target','operation_id')}
         plan=preview(c,inputs,now=now)
         if plan['proof']!=body['expected_preview']:raise WriteError('VERSION_CONFLICT','預覽後資料已變更，整批未處理，請重新預覽')
-        if body['kind']!='restore' and len(listing(c,now=now)['rows'])>=100:w._invalid('account','最近整理已達 100 筆，請先核對及整理既有操作')
+        if body['kind']!='restore' and listing(c,now=now)['pending_count']>=MAX_PENDING:w._invalid('account','復原期限內的整理已達 100 筆，請先核對既有操作')
         if not plan['can_confirm']:w._invalid('account','；'.join(plan['blockers']))
         if body['confirm_name']!=plan['source_name']:w._invalid('confirm_name','請完整輸入來源帳戶名稱')
         restore=body['kind']=='restore'
         op=stored(c,body['operation_id']) if restore else None
+        linked=body['kind']=='merge-linked' or restore and op['kind']=='merge-linked'
+        deleting=body['kind']=='delete-linked' or restore and op['kind']=='delete-linked'
         original=op['source_before'] if restore else a.account(c,body['id'])
-        rows=[w._fetch_transaction(c,row['id']) for row in plan['rows']]
-        changes=[]
-        destination=body['id'] if restore else body['target']
-        for row in rows:
-            tags=w._fetch_tags(c,row['id'])
-            after=dict(row,account_key=destination,version=w._version_of(row)+1,updated_at=stamp)
-            changes.append(w._Change(before=row,before_tags=tags,after=after,after_tags=tags))
-        if changes:w._apply_changes(c,changes,action='update',origin=org,stamp=stamp)
+        deadline=w._stamp_now(now+timedelta(days=RETENTION))
+        rows=[];changes=[]
+        if deleting and restore:
+            account_delete.restore(c,account_delete.trashed(c,op),origin=org,stamp=stamp)
+        else:
+            rows=[w._fetch_transaction(c,row['id']) for row in plan['rows']]
+            if deleting:
+                w._trash_rows(c,rows,origin=org,reason=account_delete.REASON_PREFIX+body['operation_id'],
+                              stamp=stamp,purge_after=deadline)
+            else:
+                destination=body['id'] if restore else body['target']
+                for item,row in zip(plan['rows'],rows):
+                    tags=w._fetch_tags(c,row['id'])
+                    after=dict(row,account_key=destination if item.get('moves',True) else row['account_key'],
+                               version=w._version_of(row)+1,updated_at=stamp)
+                    changes.append(w._Change(before=row,before_tags=tags,after=after,after_tags=tags))
+                if changes:w._apply_changes(c,changes,action='update',origin=org,stamp=stamp)
+        if linked:
+            target_before=a.account(c,body['target'])
+            if plan['opening'] is not None:
+                day, amount = (op['target_opening_before'] if restore else
+                               (plan['opening']['date'],a.money(plan['opening']['combined'])))
+                c.execute('UPDATE accounts SET opening_date=?,opening_balance_minor=?,updated_at=? WHERE account_key=?',
+                          (day,amount,stamp,body['target']))
         c.execute('UPDATE accounts SET is_active=?,updated_at=? WHERE account_key=?',(original['is_active'] if restore else 0,stamp,body['id']))
         _save(c,state.PREFIX+body['id'],{'id':body['id'],'deleted':not restore,'operation_id':body['operation_id'],'updated_at':stamp},stamp)
         if restore:
@@ -202,8 +301,16 @@ def mutate(c, body, *, now, origin, check_enabled):
         else:
             op={'id':body['operation_id'],'kind':body['kind'],'source':body['id'],'target':body['target'],
                 'source_before':original,'source_name':plan['source_name'],'target_name':plan['target_name'],
-                'transaction_ids':[r['id'] for r in rows],'created_at':stamp,'purge_after':w._stamp_now(now+timedelta(days=RETENTION)),
-                'restored_at':None,'after_fingerprint':a.digest(context(c,body['id'],body['target']))}
+                'transaction_ids':[r['id'] for r in rows],'created_at':stamp,'purge_after':deadline,
+                'restored_at':None}
+            after=context(c,body['id'],body['target'])
+            if linked:
+                op['moved_ids']=[row['id'] for row in plan['rows'] if row['moves']]
+                op['target_opening_before']=[target_before['opening_date'],target_before['opening_balance_minor']]
+                after['linked']=account_merge.related(c,[change.after for change in changes],limited=limited)
+            if deleting:
+                after['deleted_transactions']=account_delete.evidence(c,rows,limited=limited)
+            op['after_fingerprint']=a.digest(after)
         _save(c,PREFIX+op['id'],op,stamp)
         w._insert_raw_event(c,key=key,source=org.source,event_type='finance_account',stamp=stamp,
             payload={'request':request,'operation':op,'actor':org.actor,'client':org.client,'request_id':org.request_id})

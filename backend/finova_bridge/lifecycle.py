@@ -11,8 +11,11 @@ from .web_transaction import choices,parse
 def subject(c,tx_id,*,trash=False,now=None,allow_fee=False):
     if type(tx_id) is not int or not 1<=tx_id<=SAFE_ID_MAX: raise router_not_found()
     if trash:
-        found=c.execute('SELECT row_json,purge_after FROM transactions_trash WHERE id=?',(tx_id,)).fetchone()
+        found=c.execute('SELECT row_json,purge_after,delete_reason FROM transactions_trash WHERE id=?',(tx_id,)).fetchone()
         if found is None: raise ApiError('NOT_FOUND','找不到這筆已刪除紀錄')
+        from .account_delete import REASON_PREFIX
+        if (found['delete_reason'] or '').startswith(REASON_PREFIX):
+            raise ApiError('VALIDATION_ERROR','這筆紀錄須從最近帳戶整理整組復原')
         row=json.loads(found['row_json'])
         if datetime.fromisoformat(found['purge_after']) <= (now or datetime.now(TAIPEI)):
             raise ApiError('NOT_FOUND','這筆紀錄已超過可復原期限')

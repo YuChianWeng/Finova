@@ -49,7 +49,7 @@ class Store(V1Store):
         return {'status':result.status,'transaction':item}
 
     def mutate(self,matched,payload,check_enabled,authorized):
-        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup'):
+        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit'):
             return self.operation(matched,payload,check_enabled,authorized)
         from finova_bridge.lifecycle import mutate
         action,tx_id=matched[1:]
@@ -73,6 +73,14 @@ class Store(V1Store):
             with closing(self._open(write=True)) as c:
                 self._verify_schema(c)
                 now=datetime.now(TAIPEI);request_id=str(uuid.uuid4())
+                if matched[1]=='bulk-edit':
+                    from finova_bridge.bulk_edit import prepare,mutate
+                    with authorized():
+                        check_enabled()
+                        if matched[2]=='preview':
+                            with self.reading() as r:result,_=prepare(r,payload)
+                            check_enabled();return result
+                        return mutate(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='account-cleanup':
                     from finova_bridge.account_cleanup import preview,mutate
                     with authorized():

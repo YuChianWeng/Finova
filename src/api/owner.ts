@@ -71,7 +71,7 @@ export function ownerLedgerFetch(path: string, method: string, body?: unknown, s
       keys.every(k => ['from', 'to', 'limit', 'account', 'cursor'].includes(k));
   })();
   if (!(method === 'GET' && (reads.has(path) || portalRead(path) || history || /^\/api\/ledger\/transactions\/[1-9][0-9]{0,15}$/.test(path))) &&
-      !(method === 'POST' && (path === BASE + '/transactions' || path === BASE+'/portal/transfers' || /^\/api\/ledger\/portal\/account-cleanup\/(preview|confirm)$/.test(path) || /^\/api\/ledger\/portal\/(opening-batch\/(preview|confirm)|accounts\/impact)$/.test(path) || /^\/api\/ledger\/portal\/templates\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/(?:accounts\/(?:create|update)|(?:opening|reconcile)\/(?:preview|confirm))$/.test(path) || /^\/api\/ledger\/portal\/(categories|tags)\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/(update|delete|restore)$/.test(path)))) throw new Error('Unknown Finova endpoint');
+      !(method === 'POST' && (path === BASE + '/transactions' || path === BASE+'/portal/transfers' || /^\/api\/ledger\/portal\/(account-cleanup|bulk-edit)\/(preview|confirm)$/.test(path) || /^\/api\/ledger\/portal\/(opening-batch\/(preview|confirm)|accounts\/impact)$/.test(path) || /^\/api\/ledger\/portal\/templates\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/(?:accounts\/(?:create|update)|(?:opening|reconcile)\/(?:preview|confirm))$/.test(path) || /^\/api\/ledger\/portal\/(categories|tags)\/(create|update|delete)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/(update|delete|restore)$/.test(path)))) throw new Error('Unknown Finova endpoint');
   return authenticatedFetch(path, method, body, signal);
 }
 

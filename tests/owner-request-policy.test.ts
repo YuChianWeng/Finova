@@ -147,3 +147,12 @@ it('pins cleanup to preview and confirm without exposing generic deletion or mer
  for(const [path,method] of [['account-cleanup/confirm','GET'],['account-cleanup/confirm?x=1','POST'],['accounts/delete','POST'],['accounts/merge','POST'],['account-operations?limit=1','GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
  expect(fetcher).toHaveBeenCalledTimes(4);lockOwner();
 });
+
+it('allows only the two exact POST routes for bulk category and tags',async()=>{
+ vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-k.test/finance/'));vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});
+ const reply=(data:unknown)=>new Response(JSON.stringify({version:1,data}));const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'K'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
+ const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');
+ for(const path of ['bulk-edit/preview','bulk-edit/confirm'])await ownerLedgerFetch('/api/ledger/portal/'+path,'POST',{});
+ for(const [path,method] of [['bulk-edit/confirm','GET'],['bulk-edit/confirm?x=1','POST'],['bulk-edit/delete','POST'],['transactions/bulk','POST']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(3);lockOwner();
+});

@@ -17,6 +17,7 @@ import { bindPullToRefresh } from "./ui/ptr";
 import { accountDirectory, accountRows, calendar, cashDetail, cashGroups, cashRow, dateMonths,
   isCashExpense, isPortalTransaction, loading, missingHistory, privateNav, readFailure, recentScope, RECENT_LIMIT, type Tab } from "./ui/private-ledger";
 import {searchFields,searchSummary,reportRows,formQuery} from './ui/search-pages';
+import {BulkEditor} from './ui/bulk-edit';
 import { monthOf, monthStart, today, weekStart } from "./lib/dates";
 import { emptyState } from "./ui/components";
 import {accountsPage,accountManagement,balanceForm,type AccountsData,type AccountDraft,type BalancePreview} from './ui/account-pages';
@@ -70,6 +71,15 @@ let historyPage: HistoryPage | null = null;
 let historyFacets:SearchFacets|undefined;
 let historyRows: Transaction[] = [];
 let historyQuery: HistoryQuery = { from: monthStart(monthOf(today())), to: today(), limit: 25 };
+const bulkEditor=new BulkEditor({
+  canSend:()=>canSend()&&historyOpen&&historyQuery.mode!=='report'&&!historyBusy,
+  paint:()=>paint(),
+  updated:async()=>{
+    portalLoaded='';pageReport=null;lastConfirmed=null;
+    await readLedger();
+    if(historyOpen&&historyQuery.mode!=='report')await readHistory();
+  },
+});
 const chrome = new Map<string, string>();
 const live = () => !logoutRunning && ownerActive();
 const multi = () => !!capabilities?.features.income_create;
@@ -85,7 +95,7 @@ const privateCatalog = (c: Catalog): Catalog => ({ ...c,
 function lockView() {
   generation++;
   templatesData=null;templateDraft=null;templateReturn=null;templateBusy=false;templateUncertain=false;templateMessage='';templateRequest=null;templateTurn++;
-  accountTools.reset();accountCleanup.reset();accountsData=null;accountDraft=null;balanceDraft=null;balancePreview=null;accountBusy=false;accountUncertain=false;accountRequest=null;previewInputs=null;accountMessage='';accountTurn++;
+  accountTools.reset();accountCleanup.reset();bulkEditor.reset();accountsData=null;accountDraft=null;balanceDraft=null;balancePreview=null;accountBusy=false;accountUncertain=false;accountRequest=null;previewInputs=null;accountMessage='';accountTurn++;
   metadata=null;metadataDraft=null;metadataBusy=false;metadataUncertain=false;metadataRequest=null;
   pageReport=null;settingsInfo=null;trashItems=null;portalBusy=false;portalMessage="";portalTurn++;portalLoaded="";
   editing=false;deleteConfirm=false;mutationBusy=false;mutationMessage="";changes=null;editDraft={};
@@ -223,7 +233,7 @@ ${advanced?searchFields(historyQuery,historyFacets):''}
     ? emptyState(multi() ? '此區間沒有可顯示的收支' : '此區間沒有可顯示的現金支出', historyQuery.mode==='report'?'此報表篩選結果沒有收入或支出。':'只查詢本版支援的台幣帳戶與類型，其他交易不在範圍內。') : '';
   const more = historyPage?.next_cursor ? `<button class="btn wide" data-a="ios-history-more" ${historyBusy || !app.online ? 'disabled' : ''}>${historyBusy ? '載入中…' : '載入更多歷史紀錄'}</button>` : '';
   const heading = multi() ? '歷史收支' : '歷史現金支出';
-  return `<section class="card ios-history" aria-label="${heading}"><h2 class="h2">${heading}</h2><p class="xs mu">依台北日期查詢，每次最多 366 天。${historyQuery.mode==='report'?'目前為報表唯讀範圍：按選定幣別查詢收入、支出、借款利息與舊分類，排除投資帳戶。':`僅含本版支援的台幣${multi()?'收支與轉帳':'現金支出'}。轉帳及繳卡費列出兩邊紀錄，收支合計不含轉帳本金。`}未提供餘額或完整帳本總額。</p>${filters}${advanced&&historyPage?.summary?searchSummary(historyPage.summary,historyRows.length,historyPage.coverage.complete):''}${advanced?`<button class="btn" data-a="search-export" ${historyBusy||!app.online||!historyPage?.coverage.complete?'disabled':''}>匯出篩選結果 CSV</button><p class="xs mu">CSV 涵蓋全部符合條件的紀錄，最多 5,000 筆。下載檔含帳務資料，請自行保管。</p>`:''}${status}${notice}${list}${more}</section>`;
+  return `<section class="card ios-history" aria-label="${heading}"><h2 class="h2">${heading}</h2><p class="xs mu">依台北日期查詢，每次最多 366 天。${historyQuery.mode==='report'?'目前為報表唯讀範圍：按選定幣別查詢收入、支出、借款利息與舊分類，排除投資帳戶。':`僅含本版支援的台幣${multi()?'收支與轉帳':'現金支出'}。轉帳及繳卡費列出兩邊紀錄，收支合計不含轉帳本金。`}未提供餘額或完整帳本總額。</p>${filters}${advanced&&historyPage?.summary?searchSummary(historyPage.summary,historyRows.length,historyPage.coverage.complete):''}${advanced?`<button class="btn" data-a="search-export" ${historyBusy||!app.online||!historyPage?.coverage.complete?'disabled':''}>匯出篩選結果 CSV</button><p class="xs mu">CSV 涵蓋全部符合條件的紀錄，最多 5,000 筆。下載檔含帳務資料，請自行保管。</p>`:''}${status}${notice}${capabilities?.features.bulk_edit&&historyQuery.mode!=='report'?bulkEditor.render(historyRows,app.catalog,historyBusy||!app.online):''}${list}${more}</section>`;
 }
 
 async function readHistory(append = false) {
@@ -232,7 +242,7 @@ async function readHistory(append = false) {
   const cursor = append ? historyPage?.next_cursor : null;
   if (append && !cursor) return;
   historyBusy = true; historyError = '';
-  if (!append) { historyPage = null; historyRows = []; }
+  if (!append) { bulkEditor.leave(); historyPage = null; historyRows = []; }
   paint();
   try {
     const data = await (capabilities?.features.advanced_search?api.portalSearch:api.history)({ ...historyQuery, ...(cursor ? { cursor } : {}) });
@@ -255,6 +265,7 @@ async function readHistory(append = false) {
 }
 
 function closeHistory() {
+  bulkEditor.leave();
   historyFacets=undefined;historyOpen = false; historyRows = []; historyPage = null; historyError = ''; historyBusy = false; historyTurn++; paint();
 }
 
@@ -723,6 +734,9 @@ actions({
       ...(el.dataset.category?{category:el.dataset.category}:{}),...(el.dataset.merchant?{merchant:el.dataset.merchant}:{}),...(el.dataset.type?{type:el.dataset.type}:{})};
     window.scrollTo(0,0);void readHistory();
   },
+  "bulk-edit-toggle"(){bulkEditor.toggle();},
+  "bulk-edit-confirm"(){return bulkEditor.confirm();},
+  "bulk-edit-retry"(){return bulkEditor.send();},
   async "search-export"(){
     if(!canSend()||historyBusy||!historyPage?.coverage.snapshot||!historyPage.coverage.complete)return;
     const form=document.querySelector<HTMLFormElement>('#ios-history-search');
@@ -824,7 +838,7 @@ startRouter(() => {
   if(!metadataBusy&&!metadataUncertain){metadataDraft=null;metadataRequest=null;}
   portalTurn++;portalBusy=false;portalLoaded="";pageReport=null;portalMessage="";editing=false;deleteConfirm=false;editDraft={};changes=null;mutationMessage="";
   detail = null;
-  historyOpen = false; historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
+  bulkEditor.leave(); historyOpen = false; historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
   if (current().name !== "new") { setPrivateEntry(null); entryAccount = null; }
   paint(); window.scrollTo(0, 0);
   void loadPortal();
@@ -849,7 +863,7 @@ document.addEventListener("keydown", e => {
 matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", paint);
 function keepEditDraft(e:Event){
   const target=e.target as HTMLInputElement;
-  accountTools.input(target);accountCleanup.input(target);
+  accountTools.input(target);accountCleanup.input(target);bulkEditor.input(target);
   if(target.form?.id==='portal-template-form'&&templateDraft&&!templateBusy&&!templateUncertain){templateDraft.name=String(new FormData(target.form).get('name')??'');templateDraft.template=templateInputs(target.form);if(target.name==='type'){templateDraft.template.category_key='';paint();}}
   if(target.form?.id==='portal-account-form'&&accountDraft&&!accountBusy&&!accountUncertain&&target.name){
     accountDraft[target.name]=target.type==='checkbox'?String(target.checked):target.value;
@@ -876,6 +890,7 @@ document.addEventListener('input',keepEditDraft);
 document.addEventListener('change',keepEditDraft);
 document.addEventListener("submit", async (e) => {
   const form = e.target as HTMLFormElement;
+  if(form.id==='bulk-edit-form'){e.preventDefault();await bulkEditor.preview();return;}
   if(form.id==='account-cleanup-form'){e.preventDefault();await accountCleanup.preview();return;}
   if(form.id==='account-cleanup-confirm-form'){e.preventDefault();await accountCleanup.confirm();return;}
   if(['account-tools-series','account-tools-batch','account-tools-impact'].includes(form.id)){e.preventDefault();await accountTools.read(form.id==='account-tools-series'?'series':form.id==='account-tools-batch'?'batch':'impact');return;}
@@ -935,7 +950,7 @@ document.addEventListener("submit", async (e) => {
 });
 window.addEventListener("offline", () => {
   app.online = false;privateEntryNetwork(); readTurn++; rows = null; lastConfirmed = null;
-  accountTools.offline();accountCleanup.offline();accountsData=null;accountTurn++;balancePreview=null;previewInputs=null;accountMessage='目前離線，連線後才能讀取帳戶或確認操作。';
+  accountTools.offline();accountCleanup.offline();bulkEditor.leave();accountsData=null;accountTurn++;balancePreview=null;previewInputs=null;accountMessage='目前離線，連線後才能讀取帳戶或確認操作。';
   pageReport=null;settingsInfo=null;trashItems=null;changes=null;portalTurn++;portalBusy=false;portalLoaded="";portalMessage="目前離線，連線後才能讀取帳本及操作修改。";
   historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
   if (detail) detail = { id: detail.id, scrollY: detail.scrollY, state: "error" };

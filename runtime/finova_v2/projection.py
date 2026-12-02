@@ -66,7 +66,7 @@ class Projection:
         data['schema_version']=2
         data['features'].update(income_create=True,bank_expense_create=True,stored_value_expense_create=True,transaction_update=True,transaction_delete=True,transaction_restore=True,reports=True,portal_home=True,portal_settings=True,transfer_create=True,credit_card=True,categories_write=True,tags_write=True,transaction_tags=True,transfer_fee=True)
         data['history']['scope']=SCOPE
-        data['features'].update(accounts_write=True,account_balance=True,opening_write=True,reconcile_write=True,advanced_search=True,csv_export=True,merchant_suggestions=True,templates_write=True,account_tools=True,account_cleanup=True)
+        data['features'].update(accounts_write=True,account_balance=True,opening_write=True,reconcile_write=True,advanced_search=True,csv_export=True,merchant_suggestions=True,templates_write=True,account_tools=True,account_cleanup=True,bulk_edit=True)
         data['write_scope']={'types':['expense','income',*TRANSFER_TYPES],'account_groups':['cash','bank','stored_value','credit_card'],'currencies':['TWD']}
         return data
 

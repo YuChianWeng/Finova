@@ -34,6 +34,9 @@ SEARCH=(TARGET/'finova_v2/search.py').exists()
 EFFICIENCY=(TARGET/'finova_bridge/templates.py').exists()
 ACCOUNT_TOOLS=(TARGET/'finova_bridge/account_tools.py').exists()
 CLEANUP=(TARGET/'finova_bridge/account_cleanup.py').exists()
+ADVANCED_MERGE=(TARGET/'finova_bridge/account_merge.py').exists()
+ACCOUNT_DELETE=(TARGET/'finova_bridge/account_delete.py').exists()
+BULK_EDIT=(TARGET/'finova_bridge/bulk_edit.py').exists()
 
 
 def migrate_fixture(run,f):
@@ -167,7 +170,7 @@ def suite(rp, f, root, engine, mode):
                      'site':self.headers.get('Sec-Fetch-Site'), 'csrf':self.headers.get('X-Ledger-CSRF') == '1',
                      'cookie':'Cookie' in self.headers, 'authorization':'Authorization' in self.headers, 'tls':self.connection.version()}
                 self.server.capture.append(rec)
-                if self.command=='POST' and (path==f.TX and getattr(self.server,'drop_ack',False) or path==f.API+'portal/transfers' and getattr(self.server,'drop_transfer_ack',False) or path==f.API+'portal/accounts/create' and getattr(self.server,'drop_account_ack',False) or path==f.API+'portal/templates/create' and getattr(self.server,'drop_template_ack',False) or path==f.API+'portal/opening-batch/confirm' and getattr(self.server,'drop_batch_ack',False) or path==f.API+'portal/account-cleanup/confirm' and getattr(self.server,'drop_cleanup_ack',False)):
+                if self.command=='POST' and (path==f.TX and getattr(self.server,'drop_ack',False) or path==f.API+'portal/transfers' and getattr(self.server,'drop_transfer_ack',False) or path==f.API+'portal/accounts/create' and getattr(self.server,'drop_account_ack',False) or path==f.API+'portal/templates/create' and getattr(self.server,'drop_template_ack',False) or path==f.API+'portal/opening-batch/confirm' and getattr(self.server,'drop_batch_ack',False) or path==f.API+'portal/account-cleanup/confirm' and getattr(self.server,'drop_cleanup_ack',False) or path==f.API+'portal/bulk-edit/confirm' and getattr(self.server,'drop_bulk_ack',False)):
                     assert code==200
                     self.server.drop_ack = False
                     self.server.drop_transfer_ack = False
@@ -175,6 +178,7 @@ def suite(rp, f, root, engine, mode):
                     self.server.drop_template_ack = False
                     self.server.drop_batch_ack = False
                     self.server.drop_cleanup_ack = False
+                    if path==f.API+'portal/bulk-edit/confirm':self.server.drop_bulk_ack = False
                     rec['dropped_after_backend_response'] = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     raise ConnectionAbortedError()  # do not send bytes after the real commit
@@ -235,7 +239,7 @@ def suite(rp, f, root, engine, mode):
             opts = [x for x in rows if x['method']=='OPTIONS']
             assert len(rows)==len(posts)+len(gets)+len(opts), 'method_surface'
             assert all(not x['cookie'] and x['tls'] in ('TLSv1.2','TLSv1.3') for x in rows), 'cookie_tls'
-            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
+            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or BULK_EDIT and re.fullmatch(f.API+r'portal/bulk-edit/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
                        x['site']=='same-origin' and x['csrf'] and x['referer'] in ('exact','absent') and x['authorization']==(x['path']!=f.LOGIN) for x in posts), 'exact_origin_posts'
             actual_posts=[x['status'] for x in posts if x['path']==f.TX]
             assert actual_posts == expected_posts, 'expected_browser_posts_'+phase+'_'+str(actual_posts).replace(' ','').replace('[','').replace(']','').replace(',','_')
@@ -388,6 +392,10 @@ def suite(rp, f, root, engine, mode):
 
         def cleanup_case():
             assert CLEANUP
+            def linked_rows(c, ids):
+                return [tuple(row) for row in c.execute(
+                    'SELECT id,account_key,version,amount_minor,transfer_group_id,fee_of_transaction_id '
+                    'FROM transactions WHERE id IN (?,?,?) ORDER BY id', ids)]
             with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
                 run=Path(temp);db,cred,_=read_fixture(run,f,engine)
                 migrate_fixture(run,f)
@@ -396,6 +404,7 @@ def suite(rp, f, root, engine, mode):
                 from contextlib import nullcontext
                 sys.path.insert(0,str(TARGET))
                 from finova_bridge.web_transaction import create as seed_create,parse as seed_parse
+                from finova_bridge.web_transfer import create as seed_transfer
                 with closing(sqlite3.connect(db)) as c:
                     c.row_factory=sqlite3.Row;c.execute('PRAGMA foreign_keys=ON')
                     for key,label in [('CleanupEmpty','合成整理空帳戶'),('CleanupSource','合成整理來源'),('CleanupTarget','合成整理目標'),('CleanupBlocked','合成整理已有期初')]:
@@ -406,15 +415,80 @@ def suite(rp, f, root, engine, mode):
                         body={'idempotency_key':'web:'+str(uuid.uuid4()),'type':'expense','amount':amount,'currency':'TWD','account_key':'CleanupSource','category_key':'food','occurred_at':stamp,'merchant':'合成整理支出'+str(i),'note':'隔離合成資料','tag_ids':[],'project_id':None}
                         created=seed_create(c,seed_parse(body),now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
                         seeded.extend(created.ids)
+                    if ADVANCED_MERGE:
+                        accounts=[('LinkedSource','合成進階來源',10025),('LinkedTarget','合成進階目標',20050),
+                                  ('LinkedOther','合成交易對手',None)]
+                        for key,label,opening in accounts:
+                            c.execute("""INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,
+                                                              created_at,updated_at,opening_date,opening_balance_minor)
+                                         VALUES(?,?,'TWD','other','bank','living',?,?,?,?)""",
+                                      (key,label,stamp,stamp,stamp[:10] if opening is not None else None,opening))
+                        c.execute("INSERT INTO account_aliases(alias,account_key,created_at) VALUES('合成進階別名','LinkedSource',?)",(stamp,))
+                        c.commit()
+                        send={'idempotency_key':'web:'+str(uuid.uuid4()),'type':'transfer','from_account_key':'LinkedSource',
+                              'to_account_key':'LinkedOther','amount_out':'11.25','occurred_at':stamp,
+                              'fee':{'amount':'1.25','category_key':'food'}}
+                        transfer=seed_transfer(c,send,now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
+                        linked_ids=transfer.ids
+                        original_linked=linked_rows(c,linked_ids)
+                    if ACCOUNT_DELETE:
+                        for key,label in [('DeleteSource','合成刪除來源'),('DeleteOther','合成刪除對手')]:
+                            c.execute("INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,created_at,updated_at) VALUES(?,?,'TWD','other','bank','living',?,?)",(key,label,stamp,stamp))
+                        source=dict(c.execute("SELECT * FROM accounts WHERE account_key='DeleteOther'").fetchone())
+                        expired_id='webop:'+str(uuid.uuid4())
+                        old=datetime.now(f.TAIPEI)-timedelta(days=45)
+                        expired={'id':expired_id,'kind':'empty','source':'DeleteOther','target':None,'source_before':source,
+                                 'source_name':'合成先前到期','target_name':None,'transaction_ids':[],
+                                 'created_at':old.isoformat(),'purge_after':(old+timedelta(days=30)).isoformat(),
+                                 'restored_at':None,'after_fingerprint':'0'*64}
+                        c.execute('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?)',('finova.account-operation.v1:'+expired_id,json.dumps(expired),stamp))
+                        c.commit()
+                        ordinary=[]
+                        for i,amount in enumerate(['6.25','7.50']):
+                            body={'idempotency_key':'web:'+str(uuid.uuid4()),'type':'expense','amount':amount,'currency':'TWD',
+                                  'account_key':'DeleteSource','category_key':'food','occurred_at':stamp,'merchant':'合成批次支出'+str(i)}
+                            created=seed_create(c,seed_parse(body),now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
+                            ordinary.extend(created.ids)
+                        send={'idempotency_key':'web:'+str(uuid.uuid4()),'type':'transfer','from_account_key':'DeleteOther',
+                              'to_account_key':'DeleteSource','amount_out':'15','occurred_at':stamp,
+                              'fee':{'amount':'1.25','category_key':'food'}}
+                        transfer=seed_transfer(c,send,now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
+                        deleted_group=transfer.ids
+                        if BULK_EDIT:
+                            from finance_core.metadata_write import mutate as seed_metadata
+                            change_origin={'source':'web','client':'wealth-dashboard','actor':'fixture@example.test','request_id':str(uuid.uuid4())}
+                            category_id='webcat:'+str(uuid.uuid4())
+                            for kind,body in [('categories',{'id':category_id,'name':'合成批次新分類','kind':'expense','parent_key':None}),
+                                              ('tags',{'id':'webtag:'+str(uuid.uuid4()),'name':'合成批次標籤'})]:
+                                seed_metadata(c,kind,'create',dict(body,idempotency_key='web:'+str(uuid.uuid4())),
+                                              now=datetime.now(f.TAIPEI),origin=change_origin,check_enabled=lambda:None)
                 f.arm(run);edge.drop_cleanup_ack=True
+                edge.drop_bulk_ack=BULK_EDIT
                 with fixture_app(run,edge,f):ui(run,'account-cleanup-batch',cred)
-                assert edge.drop_cleanup_ack is False
+                assert edge.drop_cleanup_ack is False and edge.drop_bulk_ack is False
                 with closing(sqlite3.connect(db)) as c:
-                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==3
+                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==3+3*ADVANCED_MERGE+5*ACCOUNT_DELETE
                     assert {r[0] for r in c.execute("SELECT id FROM transactions WHERE account_key='CleanupTarget'")}==set(seeded)
                     assert c.execute("SELECT COUNT(*) FROM transactions WHERE account_key='CleanupSource'").fetchone()[0]==0
-                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'account-cleanup:%'").fetchone()[0]==5
-                    assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action='update'").fetchone()[0]==6
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'account-cleanup:%'").fetchone()[0]==5+2*ADVANCED_MERGE+2*ACCOUNT_DELETE
+                    assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action='update'").fetchone()[0]==6+6*ADVANCED_MERGE+6*BULK_EDIT
+                    if ADVANCED_MERGE:
+                        assert linked_rows(c,linked_ids)==[(id,key,3,amount,group,fee)
+                                                          for id,key,_,amount,group,fee in original_linked]
+                        assert c.execute("SELECT account_key FROM account_aliases WHERE alias='合成進階別名'").fetchone()[0]=='LinkedSource'
+                        assert c.execute("SELECT opening_balance_minor FROM accounts WHERE account_key='LinkedTarget'").fetchone()[0]==20050
+                        report['sqlite']['advanced_merge']={'financial_rows_added':0,'versions':[3,3,3],'target_opening_restored':True,'alias_preserved':True}
+                    if ACCOUNT_DELETE:
+                        assert [r[2] for r in linked_rows(c,deleted_group)]==[2,2,2]
+                        assert c.execute("SELECT COUNT(*) FROM transactions_trash").fetchone()[0]==0
+                        assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action IN ('delete','restore')").fetchone()[0]==10
+                        report['sqlite']['account_delete']={'restored':5,'versions_preserved':True,'expired_rows_retained':1}
+                    if BULK_EDIT:
+                        assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'bulk-edit:%'").fetchone()[0]==3
+                        assert c.execute("SELECT COUNT(*) FROM transaction_tags").fetchone()[0]==0
+                        assert c.execute("SELECT COUNT(*) FROM transactions WHERE category_key=? AND id IN (?,?) AND version=5",
+                                         (category_id,*ordinary)).fetchone()[0]==2
+                        report['sqlite']['bulk_edit']={'edited':2,'events':3,'versions':[5,5],'no_new_transactions':True}
                     assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
                 report['sqlite']['account_cleanup_batch']={'financial_rows_added':0,'cleanup_events':5,'moved_ids_preserved':2,'row_updates':6,'schema_version':2,'lost_ack_replay_added':0}
 

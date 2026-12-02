@@ -229,3 +229,219 @@ def test_deployer_requires_all_cleanup_browser_evidence(tmp_path):
         proof['engines']['webkit'][field]=False
         with pytest.raises(AssertionError):module.verify_cleanup_proof(runtime,proof)
         proof['engines']['webkit'][field]=True
+
+
+def test_advanced_merge_combines_same_day_openings_and_keeps_alias_bound_to_source(ledger):
+    source,target,_=standard(ledger)
+    confirm(ledger,'opening',inputs(id=source,amount='100.25'))
+    confirm(ledger,'opening',inputs(id=target,amount='200.50'))
+    with sqlite3.connect(ledger.path) as c:
+        c.execute("INSERT INTO account_aliases(alias,account_key,created_at) VALUES('合成來源別名',?,'x')",(source,))
+        c.execute("INSERT INTO account_aliases(alias,account_key,created_at) VALUES('合成目標別名',?,'x')",(target,))
+    source_balance=find(ledger,source)['amount']
+    target_balance=find(ledger,target)['amount']
+    create_plan=draft(source,target,'merge-linked')
+    with ledger.reading() as c:before=frozen(c)
+    p=call(ledger,'preview',create_plan)
+    assert p['can_confirm'] and p['opening']=={'date':'2026-11-01','source':'100.25','target':'200.5','combined':'300.75'}
+    assert p['aliases']==['合成來源別名'] and p['moved_transactions']==2
+    with ledger.reading() as c:assert frozen(c)==before
+    request=req(ledger,create_plan)
+    call(ledger,'confirm',request)
+    assert call(ledger,'confirm',request)['status']=='duplicate'
+    assert find(ledger,target)['opening_amount']=='300.75'
+    from decimal import Decimal
+    assert Decimal(find(ledger,target)['amount'])==Decimal(source_balance)+Decimal(target_balance)
+    with ledger.reading() as c:
+        assert dict(c.execute('SELECT alias,account_key FROM account_aliases WHERE alias LIKE ?',
+                              ('合成%',)))=={'合成來源別名':source,'合成目標別名':target}
+    op=operations(ledger)['rows'][0]
+    assert op['kind']=='merge-linked'
+    undo=restore(ledger,op)
+    p=call(ledger,'preview',undo)
+    assert p['can_confirm'] and p['opening']['target']=='200.5'
+    call(ledger,'confirm',req(ledger,undo))
+    assert find(ledger,source)['amount']==source_balance and find(ledger,target)['amount']==target_balance
+
+
+@pytest.mark.parametrize('direction',['outgoing','incoming','card_payer','card_payee'])
+def test_advanced_merge_keeps_both_legs_and_fee_versions_in_sync(ledger,direction):
+    if direction=='card_payee':
+        old_card=new(group='credit_card',name='合成原卡');new_card=new(group='credit_card',name='合成目標卡')
+        act(ledger,'accounts/create',old_card);act(ledger,'accounts/create',new_card)
+        source,target=old_card['id'],new_card['id']
+        sender,recipient='Bank',source
+        confirm(ledger,'opening',inputs(id=source,amount='-100'))
+        confirm(ledger,'opening',inputs(id=target,amount='-25'))
+    else:
+        source,target=pair(ledger)
+        sender,recipient={'outgoing':(source,'Wallet'),'incoming':('Wallet',source),'card_payer':(source,None)}[direction]
+        if direction=='card_payer':
+            card=new(group='credit_card',name='合成付款用信用卡')
+            act(ledger,'accounts/create',card)
+            recipient=card['id']
+    args={'from_account_key':sender,'to_account_key':recipient,'fee':{'amount':'2.05','category_key':'food'}}
+    if direction.startswith('card'):args['type']='credit_card_payment'
+    result=tx(ledger,**args)
+    ids={leg['id'] for leg in result['legs']} | {result['fee_id']}
+    with ledger.reading() as c:
+        original={r['id']:dict(r) for r in c.execute('SELECT * FROM transactions') if r['id'] in ids}
+    incoming=direction in ('incoming','card_payee')
+    b=draft(source,target,'merge-linked')
+    p=call(ledger,'preview',b)
+    assert p['can_confirm'],p['blockers']
+    assert p['transactions']==3 and p['moved_transactions']==(1 if incoming else 2)
+    assert {r['id'] for r in p['rows']}==ids
+    assert sum(r['fee'] for r in p['rows'])==1
+    call(ledger,'confirm',req(ledger,b))
+    def verify(merged,version):
+        with ledger.reading() as c:
+            for id in ids:
+                row=dict(c.execute('SELECT * FROM transactions WHERE id=?',(id,)).fetchone())
+                before=original[id];destination=target if merged and before['account_key']==source else before['account_key']
+                assert row['account_key']==destination and row['version']==version
+                assert all(row[k]==before[k] for k in row if k not in ('account_key','version','updated_at'))
+    verify(True,2)
+    call(ledger,'confirm',req(ledger,restore(ledger,operations(ledger)['rows'][0])))
+    verify(False,3)
+    assert mutation(ledger,result['legs'][0]['id'],'update',{'expected_version':3,'patch':{'note':'合成｜整組仍可修改'}})['version']==4
+
+
+@pytest.mark.parametrize('issue',['self_transfer','different_openings','missing_opening','inconsistent_group','unexpected_fee'])
+def test_advanced_merge_explains_unsupported_input_without_writes(ledger,issue):
+    source,target=pair(ledger)
+    if issue=='self_transfer':
+        tx(ledger,from_account_key=source,to_account_key=target)
+    elif issue in ('different_openings','missing_opening'):
+        confirm(ledger,'opening',inputs(id=source))
+        if issue=='different_openings':confirm(ledger,'opening',inputs(id=target,opening_date='2026-11-02'))
+    elif issue=='inconsistent_group':
+        result=tx(ledger,from_account_key=source,to_account_key='Wallet')
+        with sqlite3.connect(ledger.path) as c:
+            c.execute('UPDATE transactions SET version=2 WHERE id=?',(result['legs'][0]['id'],))
+    else:
+        result=tx(ledger,from_account_key='Wallet',to_account_key=source,fee={'amount':'1','category_key':'food'})
+        with sqlite3.connect(ledger.path) as c:
+            c.execute('UPDATE transactions SET fee_of_transaction_id=? WHERE id=?',(result['legs'][1]['id'],result['fee_id']))
+    b=draft(source,target,'merge-linked')
+    with ledger.reading() as c:before=frozen(c)
+    p=call(ledger,'preview',b)
+    assert not p['can_confirm']
+    assert any({'self_transfer':'同帳戶','different_openings':'同一台北日期',
+                'missing_opening':'同一台北日期','inconsistent_group':'版本不一致',
+                'unexpected_fee':'額外的轉帳或手續費連結'}[issue] in text for text in p['blockers'])
+    with pytest.raises(ApiError):call(ledger,'confirm',req(ledger,b))
+    with ledger.reading() as c:assert frozen(c)==before
+
+
+def test_advanced_restore_refuses_counterparty_edit_and_late_group_write(ledger):
+    source,target=pair(ledger)
+    result=tx(ledger,from_account_key=source,to_account_key='Wallet')
+    counterpart=result['legs'][1]['id']
+    request=req(ledger,draft(source,target,'merge-linked'))
+    call(ledger,'confirm',request)
+    with pytest.raises(ApiError) as error:
+        mutation(ledger,counterpart,'update',{'expected_version':1,'patch':{'note':'合成｜過期畫面'}})
+    assert error.value.code=='VERSION_CONFLICT'
+    undo=restore(ledger,operations(ledger)['rows'][0]);pending=req(ledger,undo)
+    mutation(ledger,counterpart,'update',{'expected_version':2,'patch':{'note':'合成｜另一腿已改'}})
+    assert not call(ledger,'preview',undo)['can_confirm']
+    with pytest.raises(ApiError) as error:call(ledger,'confirm',pending)
+    assert error.value.code=='VERSION_CONFLICT'
+
+
+def test_account_delete_previews_and_restores_full_linked_trash(ledger):
+    from backend.tests.test_daily_batch import meta,tagbody
+    tag=tagbody();meta(ledger,'tags','create',tag)
+    source,target,_=standard(ledger)
+    tagged=create(ledger,account_key=source,idempotency_key=key(),amount='3.50',tag_ids=[tag['id']])['transaction']['id']
+    confirm(ledger,'opening',inputs(id=source,amount='100.25'))
+    group=tx(ledger,from_account_key=target,to_account_key=source,amount_out='14',fee={'amount':'1.25','category_key':'food'})
+    b=draft(source,kind='delete-linked')
+    with ledger.reading() as c:before=frozen(c)
+    p=call(ledger,'preview',b)
+    assert p['can_confirm'],p['blockers']
+    assert p['transactions']==6 and p['deleted_totals']=={'income':'5','expense':'14'}
+    assert {r['account_name'] for r in p['rows']}=={'合成｜來源','合成｜目標'}
+    with ledger.reading() as c:assert frozen(c)==before
+    payload=req(ledger,b)
+    assert call(ledger,'confirm',payload)['status']=='updated'
+    assert call(ledger,'confirm',payload)['status']=='duplicate'
+    op=operations(ledger)['rows'][0]
+    assert op['kind']=='delete-linked' and op['can_preview_restore']
+    assert not any(a['id']==source for a in accounts(ledger)['accounts'])
+    with ledger.reading() as c:
+        assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM transactions_trash').fetchone()[0]==6
+        assert read(c,('read','trash',None),'')['rows']==[]
+    with pytest.raises(ApiError):mutation(ledger,group['legs'][0]['id'],'restore',{})
+    with pytest.raises(ApiError):mutation(ledger,tagged,'restore',{})
+    undo=restore(ledger,op)
+    p=call(ledger,'preview',undo)
+    assert p['can_confirm'],p['blockers']
+    assert p['transactions']==6 and p['deleted_totals']=={'income':'5','expense':'14'}
+    request=req(ledger,undo)
+    assert call(ledger,'confirm',request)['status']=='restored'
+    assert call(ledger,'confirm',request)['status']=='duplicate'
+    assert call(ledger,'confirm',payload)['status']=='duplicate'
+    with ledger.reading() as c:
+        assert {r['version'] for r in c.execute('SELECT version FROM transactions')}=={2}
+        assert {r['id'] for r in c.execute('SELECT id FROM transactions')}=={r['id'] for r in p['rows']}
+        assert c.execute('SELECT tag_id FROM transaction_tags WHERE transaction_id=?',(tagged,)).fetchone()[0]==tag['id']
+        assert c.execute('SELECT COUNT(*) FROM transactions_trash').fetchone()[0]==0
+    assert find(ledger,source)['opening_amount']=='100.25'
+    assert mutation(ledger,group['legs'][0]['id'],'update',{'expected_version':2,'patch':{'note':'合成｜整組可修正'}})['version']==3
+
+
+def test_account_delete_blocks_later_counterparty_snapshot_and_preserves_restorable_rows(ledger):
+    source,target,_=standard(ledger)
+    tx(ledger,from_account_key=source,to_account_key=target)
+    b=draft(source,kind='delete-linked')
+    call(ledger,'confirm',req(ledger,b))
+    undo=restore(ledger,operations(ledger)['rows'][0]);request=req(ledger,undo)
+    with sqlite3.connect(ledger.path) as c:
+        c.execute("INSERT INTO balance_snapshots(snapshot_date,snapshot_time,account_key,balance,currency,source,created_at,updated_at) VALUES('2026-11-30','12:00:00',?,100,'TWD','web','x','x')",(target,))
+    p=call(ledger,'preview',undo)
+    assert not p['can_confirm'] and any('後續變更' in text for text in p['blockers'])
+    with ledger.reading() as c:before=frozen(c)
+    with pytest.raises(ApiError):call(ledger,'confirm',request)
+    with ledger.reading() as c:assert frozen(c)==before
+
+
+@pytest.mark.parametrize('fault',['trash','restore'])
+def test_account_delete_is_atomic_on_second_transaction_error(ledger,fault):
+    source,_,_=standard(ledger);b=draft(source,kind='delete-linked')
+    if fault=='restore':
+        call(ledger,'confirm',req(ledger,b))
+        b=restore(ledger,operations(ledger)['rows'][0])
+    request=req(ledger,b)
+    with sqlite3.connect(ledger.path) as c:
+        c.row_factory=sqlite3.Row
+        event,table=('INSERT','transactions') if fault=='restore' else ('DELETE','transactions')
+        alias='NEW' if fault=='restore' else 'OLD'
+        c.execute(f"""CREATE TRIGGER k_rollback BEFORE {event} ON {table}
+                     WHEN {alias}.transaction_type='income' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END""")
+        before=frozen(c)
+        with pytest.raises(WriteError):
+            cleanup.mutate(c,request,now=datetime.now(TAIPEI),origin={'source':'web','client':'wealth-dashboard','actor':'web:owner'},check_enabled=lambda:None)
+        assert frozen(c)==before
+
+
+def test_expired_account_operations_do_not_use_pending_capacity(ledger):
+    source,_,_=standard(ledger)
+    b=draft(source,kind='delete-linked');call(ledger,'confirm',req(ledger,b))
+    op=operations(ledger)['rows'][0]
+    copied=[]
+    with sqlite3.connect(ledger.path) as c:
+        original=json.loads(c.execute('SELECT value FROM meta WHERE key=?',(cleanup.PREFIX+op['id'],)).fetchone()[0])
+        for index in range(105):
+            copied.append(dict(original,id='webop:'+str(uuid.uuid4()),created_at='2026-01-01T00:00:00+08:00',purge_after='2026-01-31T00:00:00+08:00'))
+        c.executemany("INSERT INTO meta(key,value,updated_at) VALUES(?,?,?)",
+                      [(cleanup.PREFIX+item['id'],json.dumps(item),item['created_at']) for item in copied])
+    listing=operations(ledger)
+    assert listing['pending_count']==1 and listing['expired_count']==105
+    assert len(listing['rows'])==21 and listing['rows'][0]['id']==op['id']
+    assert all(row['expired'] and not row['can_preview_restore'] for row in listing['rows'][1:])
+    extra=new(name='合成可新增整理');act(ledger,'accounts/create',extra)
+    assert call(ledger,'confirm',req(ledger,draft(extra['id'])))['status']=='updated'
+    assert operations(ledger)['pending_count']==2

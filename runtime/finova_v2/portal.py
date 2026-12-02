@@ -18,6 +18,7 @@ READS={'report','settings','trash','metadata','accounts','search','export','sugg
 ACCOUNTS=re.compile(BASE+r'(accounts/(?:create|update)|opening/(?:preview|confirm)|reconcile/(?:preview|confirm))\Z')
 TOOLS=re.compile(BASE+r'(opening-batch/(?:preview|confirm)|accounts/impact)\Z')
 CLEANUP=re.compile(BASE+r'account-cleanup/(preview|confirm)\Z')
+BULK_EDIT=re.compile(BASE+r'bulk-edit/(preview|confirm)\Z')
 TEMPLATES=re.compile(BASE+r'templates/(create|update|delete)\Z')
 MANAGE=re.compile(BASE+r'(categories|tags)/(create|update|delete)\Z')
 MUTATION=re.compile(BASE+r'transactions/([1-9][0-9]{0,15})/(update|delete|restore)\Z')
@@ -26,6 +27,10 @@ NOTICE='依帳本既有紀錄計算；已知缺漏月份、待分類資料及舊
 
 
 def route(path,method,query):
+    bulk=BULK_EDIT.fullmatch(path)
+    if bulk and not query:
+        if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','批次整理須明確送出',status=405)
+        return ('write','bulk-edit',bulk[1])
     cleanup=CLEANUP.fullmatch(path)
     if cleanup and not query:
         if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','帳戶整理須明確送出',status=405)
