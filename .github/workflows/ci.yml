@@ -45,6 +45,10 @@ jobs:
       - name: Test (synthetic v1 runtime)
         run: npm run test:runtime
 
+      - name: Prepare protected-path fixture for core tests
+        # A fresh hosted runner needs an empty protected directory for the inode checks.
+        run: sudo mkdir -p /home/ubuntu/data/finance
+
       - name: Test (shared v2 core and legacy queue bridge)
         run: npm run test:core
 
