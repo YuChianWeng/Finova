@@ -99,6 +99,37 @@ def verify_portal(runtime,writes):
             code,headers,body=old.probe('/api/ledger/portal/bulk-edit/'+action,'POST')
             assert code==403 and json.loads(body)['error']['code']=='FORBIDDEN'
             assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/category_structure.py').is_file():
+        code,headers,body=old.probe('/api/ledger/portal/categories/structure','POST')
+        assert code==403 and json.loads(body)['error']['code']=='FORBIDDEN'
+        assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/organization.py').is_file():
+        for path,method in (('organization','GET'),('organization/preview','POST'),('organization/confirm','POST')):
+            code,headers,body=old.probe('/api/ledger/portal/'+path,method)
+            assert code==(401 if method=='GET' else 403)
+            assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
+            assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/card_statements.py').is_file():
+        shell=(runtime/'dist-ios-pwa/index.html').read_bytes()
+        for path in ('card-statements','exchange'):
+            code,_,body=old.probe('/finance/settings/'+path)
+            assert code==200 and body==shell
+        for path,method in (('cards','GET'),('card-statement?account=fixture&month=2026-12','GET'),('fx','GET'),
+                            ('cards/refund','POST'),('cards/import','POST'),('fx/account','POST'),('fx/confirm','POST')):
+            code,headers,body=old.probe('/api/ledger/portal/'+path,method)
+            assert code==(401 if method=='GET' else 403)
+            assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
+            assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/planning.py').is_file():
+        code,_,body=old.probe('/finance/planning')
+        assert code==200 and body==(runtime/'dist-ios-pwa/index.html').read_bytes()
+        for path,method in (('planning','GET'),('budget?month=2026-12&currency=TWD','GET'),
+                            ('planning/budget','POST'),('planning/project','POST'),('planning/goal-entry','POST'),
+                            ('planning/rule-confirm','POST')):
+            code,headers,body=old.probe('/api/ledger/portal/'+path,method)
+            assert code==(401 if method=='GET' else 403)
+            assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
+            assert headers['cache-control']=='private, no-store'
 
 
 def verify_search_proof(runtime,proof):
@@ -139,12 +170,26 @@ def verify_cleanup_proof(runtime,proof):
         if (runtime/'finova_bridge/account_merge.py').is_file():
             assert all(evidence['advanced_merge'][key] for key in
                        ('opening_combined','alias_preserved','transfer_fee_group','self_transfer_refused','restored_openings'))
+            if "'merge-aligned'" in (runtime/'finova_bridge/account_cleanup.py').read_text():
+                assert all(evidence['aligned_merge'][key] for key in ('boundary_preview','movement','history_scope','restored'))
+            if "'merge-single'" in (runtime/'finova_bridge/account_cleanup.py').read_text():
+                assert all(evidence['single_merge'][key] for key in ('signed_input','confirmed_date','unknown_restored'))
+        if (runtime/'finova_bridge/category_structure.py').is_file():
+            assert all(evidence['category_structure'][key] for key in ('promoted','reparented','sorted','same_id'))
+        if (runtime/'finova_bridge/organization.py').is_file():
+            assert proof['core_tests']>=509
+            assert all(evidence['reference_merge'][key] for key in ('preview_references','restored_references'))
+            assert all(evidence['organization'][key] for key in
+                       ('category_merge','purge_preview','typed_confirmation','bulk_undo','changed_undo_refused'))
         if (runtime/'finova_bridge/account_delete.py').is_file():
             assert all(evidence['account_delete'][key] for key in
                        ('whole_group','counterparty_preview','expense_summary','restore_original_ids','expiry_partition'))
         if (runtime/'finova_bridge/bulk_edit.py').is_file():
             assert all(evidence['bulk_edit'][key] for key in
                        ('category','add_tag','remove_tag','selected_only','lost_ack_same_key'))
+            if 'bulk_financial=True' in (runtime/'finova_v2/projection.py').read_text():
+                assert all(evidence['bulk_financial'][key] for key in
+                           ('select_and_clear','move_account','delete_preview','restore_ids','totals'))
 
 
 def main():
@@ -192,6 +237,20 @@ def main():
     verify_efficiency_proof(runtime,proof)
     verify_account_tools_proof(runtime,proof)
     verify_cleanup_proof(runtime,proof)
+    if (runtime/'finova_bridge/card_statements.py').is_file():
+        assert proof['core_tests']>=514
+        for engine in ('chromium','webkit'):
+            evidence=proof['engines'][engine]
+            assert evidence['phases']>=23
+            assert all(evidence['card_fx'][key] for key in ('charge','linked_refund','duplicate_csv','matched_and_finalized',
+                       'split_payment','fx_account','fx_quote','original_currencies','group_lifecycle','logout_locked'))
+    if (runtime/'finova_bridge/planning.py').is_file():
+        assert proof['core_tests']>=522
+        for engine in ('chromium','webkit'):
+            evidence=proof['engines'][engine]
+            assert evidence['phases']>=24
+            assert all(evidence['planning'][key] for key in ('budget','rolled_setting','cross_month_add','project_expense','project_excluded',
+                'project_search','manual_goal','linked_goal','recurring_confirmation','recurring_budget_once','logout_locked'))
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     receipt=root/'.finova-integration'/('activation-owner-update-'+stamp);receipt.mkdir(mode=0o700)
     (receipt/'route-before.json').write_text(json.dumps(route,sort_keys=True))

@@ -1,5 +1,5 @@
 """Plan an account merge that can include opening balances and transfer groups."""
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from finance_core import accounts_write as a, write as w
 from finance_core.errors import WriteError
@@ -44,6 +44,65 @@ def opening(source, target, source_rows, target_rows, now):
 
 def amount(row, field):
     return exact_minor(row[field + '_minor'], row[field], 2)
+
+
+def aligned_opening(source, target, source_rows, target_rows, now):
+    """Roll the earlier confirmed opening to the later Taipei midnight."""
+    values = []
+    for account, rows in ((source, source_rows), (target, target_rows)):
+        day, base = account['opening_date'], account['opening_balance_minor']
+        if not isinstance(day, str) or type(base) is not int:
+            w._invalid('opening_date', '兩邊都須設定已確認的期初，才能對齊期初')
+        events = a.events(account, rows)
+        a.balance(account, events, now)
+        if day > now.astimezone(TAIPEI).date().isoformat():
+            w._invalid('opening_date', '期初日期不可晚於今天')
+        values.append((day, base, events))
+    later_day = max(day for day, _, _ in values)
+    earlier_day = min(day for day, _, _ in values)
+    if earlier_day == later_day:
+        w._invalid('opening_date', '同一天的期初請使用進階合併')
+    midnight = datetime.combine(date.fromisoformat(later_day), time.min, TAIPEI)
+    before_boundary = midnight - timedelta(microseconds=1)
+    amounts = [
+        base if day == later_day else a.balance(account, events, before_boundary)
+        for account, (day, base, events) in zip((source, target), values)
+    ]
+    combined = sum(amounts)
+    combined_account = dict(target, opening_date=later_day, opening_balance_minor=combined)
+    a.balance(combined_account, values[0][2]+values[1][2], now)
+    return {
+        'date':later_day,
+        'source':a.text(values[0][1]), 'target':a.text(values[1][1]),
+        'source_date':values[0][0], 'target_date':values[1][0],
+        'source_movement':a.text(amounts[0]-values[0][1]),
+        'target_movement':a.text(amounts[1]-values[1][1]),
+        'combined':a.text(combined),
+    }
+
+
+def supplied_opening(source, target, source_rows, target_rows, now, amount):
+    accounts = (source, target)
+    missing = [index for index, account in enumerate(accounts)
+               if account['opening_date'] is None and account['opening_balance_minor'] is None]
+    if len(missing) != 1:
+        w._invalid('opening_date','須恰有一邊缺少期初；兩邊都有期初時請使用原合併方式')
+    missing_index = missing[0]
+    known = accounts[1-missing_index]
+    day = known['opening_date']
+    existing = known['opening_balance_minor']
+    if not isinstance(day,str) or type(existing) is not int or day > now.astimezone(TAIPEI).date().isoformat():
+        w._invalid('opening_date','另一邊須有完整且有效的已確認期初')
+    provided = a.money(amount)
+    amounts = [existing, existing]
+    amounts[missing_index] = provided
+    events = [a.events(account, rows) for account,rows in zip(accounts,(source_rows,target_rows))]
+    for account, base, movements in zip(accounts, amounts, events):
+        a.balance(dict(account,opening_date=day,opening_balance_minor=base),movements,now)
+    combined = sum(amounts)
+    a.balance(dict(target,opening_date=day,opening_balance_minor=combined),events[0]+events[1],now)
+    return {'date':day,'source':a.text(amounts[0]),'target':a.text(amounts[1]),
+            'combined':a.text(combined),'provided_for':('source','target')[missing_index]}
 
 
 def eligible(row):
@@ -133,13 +192,17 @@ def related(c, rows, *, limited):
     return result
 
 
-def preview(c, source, target, source_rows, target_rows, now, *, limited):
+def preview(c, source, target, source_rows, target_rows, now, *, limited, align=False, missing_amount=None):
     blockers = []
     if source['is_debt'] and any(source[field] is not None and source[field] != target[field]
                                  for field in ('statement_day', 'due_day', 'credit_limit_minor')):
         blockers.append('來源信用卡的結帳日、繳款日或額度和目標不同，須先核對')
     try:
-        proposed = opening(source, target, source_rows, target_rows, now)
+        if missing_amount is not None:
+            proposed = supplied_opening(source,target,source_rows,target_rows,now,missing_amount)
+        else:
+            calculate = aligned_opening if align else opening
+            proposed = calculate(source, target, source_rows, target_rows, now)
     except WriteError as error:
         proposed = None
         blockers.append(error.message)

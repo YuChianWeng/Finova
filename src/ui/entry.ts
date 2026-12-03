@@ -237,8 +237,8 @@ function fields(): string {
   if (IOS_PWA) {
     const tagNames=e.tags.map(id=>c.tags.find(t=>t.tag_id===id)?.name).filter(Boolean).map(n=>'#'+n).join(' ');
     const feeCats=c.categories.filter(x=>x.kind==='expense').flatMap(x=>[{key:x.category_key,name:x.name},...x.children.map(k=>({key:k.category_key,name:x.name+' › '+k.name}))]);
-    return `<div class="fgrid">${fbtn("e-pick", "acc",tr?'轉出帳戶':privateIncome()?'帳戶':'現金帳戶',accOpt(e.acc)?.name??null,'選擇帳戶',e.err.acc)}${tr?fbtn('e-pick','to','轉入帳戶／信用卡',accOpt(e.to)?.name??null,'選擇帳戶',e.err.to):''}${dateBtn}${timeBtn}${!tr&&privateTags()?fbtn('e-pick','tags','標籤',tagNames||null,'選擇標籤',e.err.tags):''}</div>
-    ${tr?`<label class="eyebrow" for="e-fee">手續費（選填，另計支出）</label><input id="e-fee" class="in" inputmode="decimal" value="${esc(e.fee)}" placeholder="留空表示無手續費"><label for="e-fee-cat">手續費分類</label><select id="e-fee-cat" class="in"><option value="">請選擇分類</option>${feeCats.map(c=>`<option value="${esc(c.key)}" ${e.cat===c.key?'selected':''}>${esc(c.name)}</option>`).join('')}</select><p class="xs mu">轉入信用卡自動記為繳卡費。兩個帳戶與手續費一起入帳，轉帳及卡費不計收支。</p>`:''}${errP('acc')}${errP('to')}${errP('fee')}${errP('date')}${errP('tags')}`;
+    return `<div class="fgrid">${fbtn("e-pick", "acc",tr?'轉出帳戶':privateIncome()?'帳戶':'現金帳戶',accOpt(e.acc)?.name??null,'選擇帳戶',e.err.acc)}${tr?fbtn('e-pick','to','轉入帳戶／信用卡',accOpt(e.to)?.name??null,'選擇帳戶',e.err.to):''}${dateBtn}${timeBtn}${e.type==='expense'&&privatePolicy?.features.planning&&c.projects_active.length?fbtn('e-pick','proj','專案',c.projects_active.find(p=>p.project_id===e.proj)?.name??null,'無專案',e.err.proj):''}${!tr&&privateTags()?fbtn('e-pick','tags','標籤',tagNames||null,'選擇標籤',e.err.tags):''}</div>
+    ${tr?`<label class="eyebrow" for="e-fee">手續費（選填，另計支出）</label><input id="e-fee" class="in" inputmode="decimal" value="${esc(e.fee)}" placeholder="留空表示無手續費"><label for="e-fee-cat">手續費分類</label><select id="e-fee-cat" class="in"><option value="">請選擇分類</option>${feeCats.map(c=>`<option value="${esc(c.key)}" ${e.cat===c.key?'selected':''}>${esc(c.name)}</option>`).join('')}</select><p class="xs mu">轉入信用卡自動記為繳卡費。兩個帳戶與手續費一起入帳，轉帳及卡費不計收支。</p>`:''}${errP('acc')}${errP('to')}${errP('fee')}${errP('date')}${errP('proj')}${errP('tags')}`;
   }
   if (tr) {
     const toAcc = accOpt(e.to);
@@ -267,7 +267,7 @@ function picker(): string {
   let title = "", list = "";
   if (p === "acc" || p === "to") {
     title = p === "to" ? "轉入帳戶" : e.type === "transfer" ? "轉出帳戶" : "帳戶";
-    list = c.accounts.filter((a) => a.can_record && (!IOS_PWA || p==='to' || a.group!=='credit_card')).map((a) => row("e-set", a.account_key, esc(a.name), e[p] === a.account_key, a.currency !== "TWD" ? a.currency : "", a.icon ?? "wallet")).join("");
+    list = c.accounts.filter((a) => a.can_record && (!IOS_PWA || p==='to' || a.group!=='credit_card' || e.type==='expense'&&privatePolicy?.features.card_statements)).map((a) => row("e-set", a.account_key, esc(a.name), e[p] === a.account_key, a.currency !== "TWD" ? a.currency : "", a.icon ?? "wallet")).join("");
   } else if (p === "proj") {
     title = "專案";
     list = row("e-set", "", "無專案", !e.proj) + c.projects_active.map((x) => row("e-set", x.project_id, esc(x.name), e.proj === x.project_id, `${md(x.start_date)}–${md(x.end_date)}`, "plane")).join("");
@@ -320,7 +320,7 @@ function validate(): boolean {
   if (!e.acc) err.acc = tr ? "請選擇轉出帳戶" : "請選擇帳戶";
   if (IOS_PWA && (!from?.can_record || !privateGroups().includes(from.group) || from.currency !== e.cur)) err.acc = "請選擇本版可記錄的帳戶";
   if (IOS_PWA && (e.type === 'transfer' ? !privateTransfer() : e.type === 'income' && !privateIncome())) err.cat = '此類型尚未開放';
-  if(IOS_PWA&&from?.group==='credit_card')err.acc='請從現金、銀行或儲值帳戶轉出或記帳';
+  if(IOS_PWA&&from?.group==='credit_card'&&!(e.type==='expense'&&privatePolicy?.features.card_statements))err.acc='此類型請使用現金、銀行或儲值帳戶';
   if (tr) {
     if(IOS_PWA&&e.fee&&!findCat(e.cat))err.fee='請選擇手續費支出分類';
     if (!e.to) err.to = "請選擇轉入帳戶";
@@ -550,6 +550,8 @@ actions({
     e.sugg=[];privateSuggestionTurn++;e.tab = v; e.err = {}; e.formErr = null; e.pick = null;
     if (v === "expense" || v === "income" || v === "transfer") {
       e.type = v;
+      if(IOS_PWA&&v!=='expense')e.proj='';
+      if(IOS_PWA&&v!=='expense'&&accOpt(e.acc)?.group==='credit_card')e.acc=blank(v).acc;
       if (v !== "transfer" && findCat(e.cat)?.kind !== v) { e.cat = null; e.lvl = null; }
       if (v === "expense") e.lvl = mainCat(e.cat) && mainCat(e.cat)!.category_key !== e.cat ? mainCat(e.cat)!.category_key : null;
     }

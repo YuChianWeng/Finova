@@ -39,7 +39,7 @@ def _same_json(raw, expected):
         return False
 
 
-def _record(expense, key, kind='expense', tag_ids=()):
+def _record(expense, key, kind='expense', tag_ids=(), project=None):
     # This adapter always passes the frozen queue's two-decimal amount to core;
     # core preserves that spelling in its audit record.
     amount = expense.amount
@@ -49,13 +49,13 @@ def _record(expense, key, kind='expense', tag_ids=()):
             'amount':amount, 'signed_amount':('-' if kind=='expense' else '')+amount,
             'amount_minor':expense.minor, 'signed_amount_minor':expense.minor*(-1 if kind=='expense' else 1),
             'currency':'TWD', 'category_key':expense.category, 'merchant':expense.merchant,
-            'note':expense.note or None, 'project_id':None, 'tag_ids':list(tag_ids),
+            'note':expense.note or None, 'project_id':project, 'tag_ids':list(tag_ids),
             'transfer_group_id':None, 'transfer_leg':None, 'version':1}
 
 
-def _check_v2_columns(connection, row, expense, kind='expense', tag_ids=()):
+def _check_v2_columns(connection, row, expense, kind='expense', tag_ids=(), project=None):
     expected = {'amount_minor':expense.minor, 'signed_amount_minor':expense.minor*(-1 if kind=='expense' else 1),
-                'version':1, 'project_id':None, 'transfer_group_id':None,
+                'version':1, 'project_id':project, 'transfer_group_id':None,
                 'transfer_leg':None, 'recurring_rule_id':None, 'fee_of_transaction_id':None}
     if any(row[k] != value for k,value in expected.items()):
         raise _conflict()
@@ -79,7 +79,7 @@ def _legacy_duplicate(connection, row, expense):
         raise _conflict()
 
 
-def _native_duplicate(connection, row, raw, expense, key, kind='expense', tag_ids=()):
+def _native_duplicate(connection, row, raw, expense, key, kind='expense', tag_ids=(), project=None):
     expected = {'idempotency_key':key, 'timestamp':expense.timestamp,
                 'date':expense.timestamp[:10], 'time':expense.timestamp[11:19],
                 'transaction_type':kind, 'account_key':expense.account,
@@ -104,7 +104,7 @@ def _native_duplicate(connection, row, raw, expense, key, kind='expense', tag_id
     for field,limit in (('actor',200), ('request_id',128)):
         if not legacy.visible_text(payload.get(field),limit) or not payload[field].strip():
             raise _conflict()
-    record = _record(expense,key,kind,tag_ids)
+    record = _record(expense,key,kind,tag_ids,project)
     expected_payload = {'operation':'create_transaction','request_id':payload['request_id'],
                         'source':'web','client':'wealth-dashboard','actor':payload['actor'],
                         'request':record}
@@ -121,7 +121,7 @@ def _native_duplicate(connection, row, raw, expense, key, kind='expense', tag_id
         raise _conflict()
 
 
-def _replay(connection, expense, key, kind='expense', tag_ids=()):
+def _replay(connection, expense, key, kind='expense', tag_ids=(), project=None):
     if not connection.in_transaction:
         raise RuntimeError('replay proof requires the core write transaction')
     keys = (key,expense.key)
@@ -139,13 +139,13 @@ def _replay(connection, expense, key, kind='expense', tag_ids=()):
             'SELECT 1 FROM transactions WHERE raw_event_id=? AND id<>? LIMIT 1',
             (raw[0]['id'],row['id'])).fetchone()):
         raise _conflict()
-    _check_v2_columns(connection,row,expense,kind,tag_ids)
+    _check_v2_columns(connection,row,expense,kind,tag_ids,project)
     if row['idempotency_key'] == expense.key:
-        if kind != 'expense' or tag_ids:
+        if kind != 'expense' or tag_ids or project is not None:
             raise _conflict()
         _legacy_duplicate(connection,row,expense)
     else:
-        _native_duplicate(connection,row,raw[0],expense,key,kind,tag_ids)
+        _native_duplicate(connection,row,raw[0],expense,key,kind,tag_ids,project)
     return write.CreateResult(status=write.STATUS_DUPLICATE,ids=(row['id'],),version=1,
                               raw_event_id=raw[0]['id'])
 

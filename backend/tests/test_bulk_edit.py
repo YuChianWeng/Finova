@@ -85,3 +85,96 @@ def test_bulk_owner_routes_do_not_accept_get_or_query():
     assert route(path,'POST','extra=1') is None
     with pytest.raises(ApiError) as stopped:route(path,'GET','')
     assert stopped.value.status==405
+
+
+def test_bulk_move_preserves_ids_amounts_and_rolls_back_stale_preview(ledger):
+    from backend.tests.test_accounts_batch import act, new
+    target=new(name='合成｜搬移目標')
+    act(ledger,'accounts/create',target)
+    first=create(ledger,idempotency_key=key(),amount='1.25')['transaction']['id']
+    second=create(ledger,idempotency_key=key(),amount='3.75',account_key=target['id'])['transaction']['id']
+    preview,payload=prepared(ledger,'move',target['id'],[first,second])
+    assert preview['affected']==1 and preview['totals']=={'income':'0','expense':'1.25'}
+    assert [row['changes'] for row in preview['rows']]==[True,False]
+    mutation(ledger,first,'update',{'expected_version':1,'patch':{'note':'合成｜舊預覽'}})
+    with pytest.raises(ApiError) as error:call(ledger,'confirm',payload)
+    assert error.value.code=='VERSION_CONFLICT'
+    _,new_payload=prepared(ledger,'move',target['id'],[first,second])
+    assert call(ledger,'confirm',new_payload)=={'status':'updated','ids':[first]}
+    assert call(ledger,'confirm',new_payload)=={'status':'duplicate','ids':[first]}
+    with ledger.reading() as c:
+        assert [tuple(row) for row in c.execute('SELECT id,account_key,amount_minor,version FROM transactions ORDER BY id')]==[
+            (first,target['id'],125,3),(second,target['id'],375,1),
+        ]
+
+
+def test_bulk_delete_then_restore_preserves_original_rows_and_tags(ledger):
+    tag=tagbody();meta(ledger,'tags','create',tag)
+    first=create(ledger,idempotency_key=key(),amount='3.25',tag_ids=[tag['id']])['transaction']['id']
+    second=create(ledger,idempotency_key=key(),type='income',category_key='income',amount='2.50')['transaction']['id']
+    third=create(ledger,idempotency_key=key())['transaction']['id']
+    ids=[first,second]
+    preview,payload=prepared(ledger,'delete','',ids)
+    assert preview['totals']=={'income':'2.5','expense':'3.25'}
+    assert call(ledger,'confirm',payload)=={'status':'updated','ids':ids}
+    assert call(ledger,'confirm',payload)=={'status':'duplicate','ids':ids}
+    with ledger.reading() as c:
+        assert {r['id'] for r in c.execute('SELECT id FROM transactions')}=={third}
+        assert {r['id'] for r in c.execute('SELECT id FROM transactions_trash')}==set(ids)
+    _,undo=prepared(ledger,'restore','',ids)
+    assert call(ledger,'confirm',undo)=={'status':'updated','ids':ids}
+    assert call(ledger,'confirm',undo)=={'status':'duplicate','ids':ids}
+    assert call(ledger,'confirm',payload)['status']=='duplicate'
+    with ledger.reading() as c:
+        assert [tuple(r) for r in c.execute('SELECT id,version FROM transactions ORDER BY id')]==[(first,2),(second,2),(third,1)]
+        assert c.execute('SELECT tag_id FROM transaction_tags WHERE transaction_id=?',(first,)).fetchone()[0]==tag['id']
+        assert c.execute('SELECT COUNT(*) FROM transactions_trash').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('action',['move','delete','restore'])
+def test_bulk_financial_refuses_accounts_with_reconciliation_evidence(ledger,action):
+    from contextlib import closing
+    import sqlite3
+    record=create(ledger,idempotency_key=key())['transaction']['id']
+    if action=='restore':
+        _,payload=prepared(ledger,'delete','',[record])
+        call(ledger,'confirm',payload)
+    account='Bank' if action=='move' else 'Wallet'
+    with closing(sqlite3.connect(ledger.path)) as c, c:
+        c.execute("""INSERT INTO balance_snapshots(snapshot_date,snapshot_time,account_key,balance,currency,source,created_at,updated_at)
+                      VALUES('2026-11-30','12:00:00',?,100,'TWD','web','x','x')""",(account,))
+    with ledger.reading() as c:before=frozen(c)
+    with pytest.raises(ApiError) as error:prepared(ledger,action,account if action=='move' else '',[record])
+    assert '快照' in error.value.message
+    with ledger.reading() as c:assert frozen(c)==before
+
+
+def test_bulk_restore_excludes_account_scoped_trash_and_expired_rows(ledger):
+    from backend.tests.test_account_cleanup import call as cleanup, draft, req
+    from backend.tests.test_accounts_batch import act, new
+    from contextlib import closing
+    import sqlite3
+    account=new(name='合成｜待整理帳戶');act(ledger,'accounts/create',account)
+    grouped=create(ledger,idempotency_key=key(),account_key=account['id'])['transaction']['id']
+    plain=create(ledger,idempotency_key=key())['transaction']['id']
+    cleanup(ledger,'confirm',req(ledger,draft(account['id'],kind='delete-linked')))
+    mutation(ledger,plain,'delete',{'expected_version':1})
+    with pytest.raises(ApiError) as error:prepared(ledger,'restore','',[plain,grouped])
+    assert '帳戶整理' in error.value.message
+    with closing(sqlite3.connect(ledger.path)) as c, c:
+        c.execute('UPDATE transactions_trash SET purge_after=? WHERE id=?',('2026-01-01T00:00:00+08:00',plain))
+    with pytest.raises(ApiError) as error:prepared(ledger,'restore','',[plain])
+    assert '期限' in error.value.message
+
+
+def test_bulk_financial_gate_rolls_back_delete_before_commit(ledger):
+    ids=[create(ledger,idempotency_key=key())['transaction']['id'] for _ in range(2)]
+    _,payload=prepared(ledger,'delete','',ids)
+    with ledger.reading() as c:before=frozen(c)
+    checks=[]
+    def gate():
+        checks.append(1)
+        if len(checks)>=4:raise ApiError('WRITE_DISABLED','暫停寫入',status=405)
+    with pytest.raises(ApiError) as stopped:call(ledger,'confirm',payload,gate)
+    assert stopped.value.code=='WRITE_DISABLED'
+    with ledger.reading() as c:assert frozen(c)==before

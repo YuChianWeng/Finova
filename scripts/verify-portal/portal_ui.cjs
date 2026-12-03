@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {readFileSync, writeFileSync} = require('node:fs');
 const engines = require('playwright');
-const {origin, sibling, engine, phase, profile, credential, screens, pins, oldCache, drafts, latch, seed, playwright_version,v2,batch,daily,accounts:accountsBatch,searchBatch,efficiency,bundled_chromium} = JSON.parse(readFileSync(0,'utf8'));
+const {origin, sibling, engine, phase, profile, credential, screens, pins, oldCache, drafts, latch, seed, playwright_version,v2,batch,daily,accounts:accountsBatch,searchBatch,efficiency,bundled_chromium, cardFixture, planFixture, planningBatch } = JSON.parse(readFileSync(0,'utf8'));
 for (const u of [origin,sibling]) assert.match(u,/^https:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/);
 assert.notEqual(origin,sibling);
 assert(['1.55.1','1.65.1'].includes(playwright_version));
@@ -252,6 +252,252 @@ async function main() {
   };
   step = 'trusted HTTPS locked and static SW';
   await openDocument();
+  if(phase==='planning-batch'){
+    const {token}=await login();
+    const current=planFixture.today;
+    const settings=()=>bottom.getByRole('link',{name:'設定',exact:true}).click();
+    const openPlanning=async()=>{await settings();const waiting=response('GET','portal/planning');await page.getByRole('link',{name:'預算、專案與目標',exact:true}).click();return (await envelope(await waiting,200)).data;};
+    const scrollClick=async locator=>{await locator.evaluate(el=>el.scrollIntoView({block:'center'}));await locator.click();};
+    const editor=page.locator('#plan-editor');
+    const set=(name,value)=>editor.locator('[name='+name+']').fill(value);
+    const select=(name,value)=>editor.locator('select[name='+name+']').selectOption(value);
+    const save=async(action)=>{
+      const committed=response('POST','portal/planning/'+action),refreshed=response('GET','portal/planning'),budget=response('GET','portal/budget');
+      await scrollClick(editor.getByRole('button',{name:'儲存規劃',exact:true}));
+      const applied=(await envelope(await committed,200)).data;
+      const state=(await envelope(await refreshed,200)).data;
+      const monthly=(await envelope(await budget,200)).data;
+      await page.getByText('已更新規劃。',{exact:true}).waitFor();
+      return {id:applied.id,state,monthly};
+    };
+    step='set current month budget and activate rollover';
+    await openPlanning();
+    await scrollClick(button('設定月總／分類預算'));
+    await set('amount','100');
+    await editor.locator('[name=rollover]').check();
+    const first=await save('budget');
+    assert.equal(first.monthly.lines[0].base,'100');
+    assert.equal(first.monthly.lines[0].rollover,true);
+    step='add an explicit same-currency budget for the next month';
+    const nextDate=new Date(first.monthly.month+'-01T12:00:00Z');
+    nextDate.setUTCMonth(nextDate.getUTCMonth()+1);
+    const nextMonth=nextDate.toISOString().slice(0,7);
+    const budgetFilter=page.locator('#plan-filter');
+    const addBudget=button('設定月總／分類預算');
+    const readMonth=async month=>{
+      const waiting=response('GET','portal/budget');
+      await budgetFilter.locator('[name=month]').fill(month);
+      await scrollClick(budgetFilter.getByRole('button',{name:'查看預算',exact:true}));
+      return (await envelope(await waiting,200)).data;
+    };
+    assert.equal((await readMonth(nextMonth)).lines[0].effective_month,first.monthly.month);
+    await scrollClick(addBudget);
+    await set('amount','120');
+    await editor.locator('[name=rollover]').check();
+    const second=(await save('budget')).monthly.lines[0];
+    assert.equal(second.base,'120');
+    assert.equal(second.effective_month,nextMonth);
+    assert.equal(Number(second.limit),120+Math.max(0,Number(first.monthly.lines[0].remaining)));
+    assert.equal((await readMonth(first.monthly.month)).lines[0].base,'100');
+    step='create independent project and configure its category budget';
+    await scrollClick(button('專案'));
+    await scrollClick(button('新增專案'));
+    await set('name','合成週末專案');
+    await editor.locator('[name=count_monthly]').uncheck();
+    const project=(await save('project')).id;
+    const card=page.locator('details[data-plan-item="'+project+'"]');
+    await card.locator('summary').click();
+    await scrollClick(card.getByRole('button',{name:'設定專案預算',exact:true}));
+    await select('category','food');await set('amount','100');
+    await save('project-budget');
+    step='assign real expense to the project from ordinary entry';
+    await button('新增記錄').click();
+    const entry=page.locator('#entry-page');
+    await entry.locator('[data-a=e-main][data-v=food]').click();
+    await entry.getByRole('button',{name:/^專案：/}).click();
+    await entry.getByRole('button',{name:/^合成週末專案/}).click();
+    await entry.getByLabel('金額',{exact:true}).fill('80');
+    await entry.getByLabel('名稱（選填）',{exact:true}).fill('合成專案支出');
+    let ack=txResponse();await entry.getByRole('button',{name:'儲存支出',exact:true}).click();
+    assert.equal((await envelope(await ack,200)).data.transaction.project.project_id,project);
+    await entry.waitFor({state:'detached'});
+    if(!await card.count())await openPlanning();
+    const monthlyAck=response('GET','portal/budget');
+    await scrollClick(button('月度預算'));
+    await page.locator('#plan-filter').getByRole('button',{name:'查看預算',exact:true}).click();
+    assert.equal((await envelope(await monthlyAck,200)).data.total_used,first.monthly.total_used);
+    await scrollClick(button('專案'));
+    const projectPanel=page.locator('details[data-plan-item="'+project+'"]');
+    if(await projectPanel.getAttribute('open')===null)await projectPanel.locator('summary').click();
+    await projectPanel.getByText(/已達 80%/).waitFor();
+    const results=response('GET','portal/search');
+    await scrollClick(projectPanel.getByRole('button',{name:'查看專案紀錄',exact:true}));
+    assert.equal((await envelope(await results,200)).data.rows.length,1);
+    await page.locator('[data-a=ios-history-back]').click();
+    step='track manual savings and available balance without creating expenses';
+    await scrollClick(button('存錢目標'));
+    await scrollClick(button('新增目標'));
+    await set('name','合成手動目標');await set('target','1000');await set('start_amount','100');
+    const goal=(await save('goal')).id;
+    const goalCard=page.locator('details[data-plan-item="'+goal+'"]');
+    await goalCard.locator('summary').click();
+    for(const [direction,amount,expected] of [['in','300','400'],['out','50','350']]){
+      await scrollClick(goalCard.getByRole('button',{name:'記錄存入／取出',exact:true}));
+      await select('direction',direction);await set('amount',amount);
+      const update=await save('goal-entry');
+      assert.equal(update.state.goals.find(row=>row.id===goal).current,expected);
+    }
+    await scrollClick(button('新增目標'));
+    await set('name','合成連結目標');await set('target','1500');await select('mode','linked_account');
+    await select('account','QBank');
+    assert.equal((await save('goal')).state.goals.find(row=>row.name==='合成連結目標').current,'1250');
+    step='show a recurring reminder and post only when explicitly confirmed';
+    await scrollClick(button('週期提醒'));await scrollClick(button('新增週期規則'));
+    await set('name','合成週期額度');await set('amount','20');await select('account','QBank');await select('category','food');
+    await set('start',current);await set('time','00:00');
+    const rule=await save('rule');
+    assert(rule.state.rules[0].due);assert.equal(rule.monthly.total_used,first.monthly.total_used);
+    page.once('dialog',dialog=>dialog.accept());
+    ack=response('POST','portal/planning/rule-confirm');const budgetAfter=response('GET','portal/budget');
+    await scrollClick(button('確認週期入帳'));
+    await envelope(await ack,200);
+    assert.equal(Number((await envelope(await budgetAfter,200)).data.total_used),Number(first.monthly.total_used)+20);
+    assert.equal(txPosts().length,1);
+    await privateStorage(token);await logout();
+    await page.goto(origin+'/finance/planning');await locked();
+    facts.planning={budget:true,rolled_setting:true,cross_month_add:true,project_expense:true,project_excluded:true,project_search:true,
+      manual_goal:true,linked_goal:true,recurring_confirmation:true,recurring_budget_once:true,logout_locked:true};
+    return finish();
+  }
+  if(phase==='card-fx-batch'){
+    const {token}=await login();
+    const {close,opening,today:currentDate}=cardFixture;
+    const settings=()=>bottom.getByRole('link',{name:'設定',exact:true}).click();
+    const daily=()=>bottom.getByRole('link',{name:'每日明細',exact:true}).click();
+    const newEntry=async()=>{await button('新增記錄').click();return page.locator('#entry-page');};
+    const scrollClick=async locator=>{await locator.evaluate(el=>el.scrollIntoView({block:'center'}));await locator.click();};
+    step='record card charge from the normal expense entry';
+    let entry=await newEntry();
+    await entry.locator('[data-a=e-main][data-v=food]').click();
+    await entry.getByRole('button',{name:/^帳戶：/}).click();
+    await entry.getByRole('button',{name:'合成信用卡',exact:true}).click();
+    await entry.getByLabel('金額',{exact:true}).fill('100');
+    await entry.getByLabel('名稱（選填）',{exact:true}).fill('合成信用卡消費');
+    await entry.locator('#e-d').fill(close);
+    await entry.locator('#e-t').fill('09:00');
+    let ack=txResponse();
+    await entry.getByRole('button',{name:'儲存支出',exact:true}).click();
+    const charge=(await envelope(await ack,200)).data.transaction;
+    assert.equal(charge.account.account_key,'PCard');
+    await entry.waitFor({state:'detached'});await daily();
+    await row('合成信用卡消費').click();
+    step='link a partial refund to the original card charge';
+    await button('登記退款').click();
+    let f=page.locator('#card-refund');
+    await f.getByLabel('退款金額',{exact:true}).fill('30');
+    await f.getByLabel('退款日期時間（台北）',{exact:true}).fill(close+'T10:00');
+    ack=response('POST','portal/cards/refund');
+    await f.getByRole('button',{name:'確認退款',exact:true}).click();
+    const refund=(await envelope(await ack,200)).data.id;
+    await page.getByText('已登記退款 #'+refund+'。',{exact:true}).waitFor();
+    step='preview and finalize a CSV with a duplicate card line';
+    const month=close.slice(0,7);
+    const loadCycle=async()=>{
+      f=page.locator('#card-month');
+      await f.locator('select[name=account]').selectOption('PCard');
+      await f.getByLabel('帳單月份',{exact:true}).fill(month);
+      const waiting=response('GET','portal/card-statement');
+      await f.getByRole('button',{name:'查詢帳單',exact:true}).click();
+      return (await envelope(await waiting,200)).data;
+    };
+    let bill=await loadCycle();
+    assert.equal(bill.end,close);assert.equal(bill.summary.due_amount,'70');
+    const csv='date,kind,description,amount\n'+close+',charge,合成信用卡消費,100\n'+close+',charge,合成信用卡消費,100\n'+close+',refund,合成信用卡退款,-30\n';
+    f=page.locator('#card-csv');
+    await f.locator('input[type=file]').setInputFiles({name:'sample.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+    ack=response('POST','portal/cards/preview');await f.getByRole('button',{name:'預覽匯入帳單',exact:true}).click();
+    assert.deepEqual((await envelope(await ack,200)).data.rows.map(r=>r.duplicate),[false,true,false]);
+    ack=response('POST','portal/cards/import');await scrollClick(button('確認匯入帳單'));
+    const imported=(await envelope(await ack,200)).data;assert.equal(imported.lines.length,3);
+    for(const [line,id] of [[1,charge.id],[3,refund]]){
+      const match=page.locator('#card-match-'+line);
+      await match.locator('select[name=transaction]').selectOption(String(id));
+      ack=response('POST','portal/cards/match');await scrollClick(match.getByRole('button',{name:'確認配對',exact:true}));
+      assert.equal((await envelope(await ack,200)).data.lines[line-1].state,'matched');
+    }
+    ack=response('POST','portal/cards/ignore');await scrollClick(button('略過重複明細'));
+    await envelope(await ack,200);
+    ack=response('POST','portal/cards/finalize');await scrollClick(button('完成對帳'));
+    bill=(await envelope(await ack,200)).data;assert(bill.finalized);assert.equal(bill.difference,'0');
+    step='pay the closed card balance in two installments';
+    for(const amount of ['30','40']){
+      entry=await newEntry();await entry.getByRole('tab',{name:'轉帳／繳卡費',exact:true}).click();
+      await entry.getByRole('button',{name:/^轉出帳戶：/}).click();
+      await entry.getByRole('button',{name:'合成付款銀行',exact:true}).click();
+      await entry.getByRole('button',{name:/^轉入帳戶／信用卡：/}).click();
+      await entry.getByRole('button',{name:'合成信用卡',exact:true}).click();
+      await entry.getByLabel('金額',{exact:true}).fill(amount);
+      ack=response('POST','portal/transfers');
+      await entry.getByRole('button',{name:'儲存轉帳／繳卡費',exact:true}).click();
+      assert.equal((await envelope(await ack,200)).data.legs[1].type,'credit_card_payment');
+      await entry.waitFor({state:'detached'});
+    }
+    await settings();await page.getByRole('link',{name:'信用卡帳單與對帳',exact:true}).click();
+    bill=await loadCycle();
+    assert.equal(bill.summary.paid_after_close,'70');assert.equal(bill.summary.remaining,'0');
+    step='create a foreign account and confirm both original currency amounts';
+    await settings();
+    ack=response('GET','portal/fx');
+    await page.getByRole('link',{name:'跨幣別轉帳',exact:true}).click();await envelope(await ack,200);
+    await page.getByText('新增外幣銀行帳戶',{exact:true}).click();
+    f=page.locator('#fx-account');
+    await f.getByLabel('帳戶名稱',{exact:true}).fill('合成美元帳戶');
+    await f.locator('select[name=currency]').selectOption('USD');
+    await f.getByLabel('已核對期初日期',{exact:true}).fill(opening);
+    await f.getByLabel('已核對期初金額',{exact:true}).fill('50');
+    ack=response('POST','portal/fx/account');await scrollClick(f.getByRole('button',{name:'新增外幣帳戶',exact:true}));
+    const dollar=(await envelope(await ack,200)).data.id;
+    f=page.locator('#fx-transfer');
+    await f.locator('select[name=from_account_key]').selectOption('PBank');
+    await f.locator('select[name=to_account_key]').selectOption(dollar);
+    await f.getByLabel('實際轉出金額',{exact:true}).fill('600');
+    await f.getByLabel('實際轉入金額',{exact:true}).fill('20.25');
+    await f.getByLabel('轉出幣別手續費',{exact:true}).fill('5');
+    await f.locator('select[name=category]').selectOption('food');
+    await f.getByLabel('日期時間（台北）',{exact:true}).fill(currentDate+'T00:00');
+    ack=response('POST','portal/fx/preview');
+    await scrollClick(f.getByRole('button',{name:'預覽跨幣別轉帳',exact:true}));
+    const estimate=(await envelope(await ack,200)).data;
+    assert.equal(estimate.rate,'0.03375');assert.equal(estimate.fee,'5');
+    ack=response('POST','portal/fx/confirm');const balancesAck=response('GET','portal/fx');
+    await scrollClick(button('確認跨幣別轉帳'));
+    const legs=(await envelope(await ack,200)).data.legs;
+    assert.deepEqual(legs.map(x=>x.amount.currency),['TWD','USD']);
+    const balances=(await envelope(await balancesAck,200)).data.accounts;
+    assert.equal(balances.find(r=>r.id===dollar).balance,'70.25');
+    assert.equal(balances.find(r=>r.id==='PBank').balance,'1325');
+    step='modify and restore both original currency legs and the fee together';
+    await daily();
+    const movement=page.locator('[data-confirmed-id="'+legs[0].id+'"]');
+    await movement.click();await button('修改').click();
+    f=page.locator('#portal-edit');
+    await f.getByLabel('轉入金額',{exact:true}).fill('21.50');
+    await f.getByLabel('原手續費金額',{exact:true}).fill('6');
+    ack=response('POST','portal/transactions/'+legs[0].id+'/update');
+    await scrollClick(f.getByRole('button',{name:'儲存修改',exact:true}));
+    assert.equal((await envelope(await ack,200)).data.ids.length,3);
+    await button('刪除').click();
+    ack=response('POST','portal/transactions/'+legs[0].id+'/delete');await scrollClick(button('確認刪除'));
+    assert.equal((await envelope(await ack,200)).data.ids.length,3);
+    await settings();await page.getByRole('link',{name:'最近刪除 · 30 天內復原',exact:true}).click();
+    ack=response('POST','portal/transactions/'+legs[0].id+'/restore');await scrollClick(button('復原'));
+    assert.equal((await envelope(await ack,200)).data.ids.length,3);
+    await privateStorage(token);await logout();
+    await page.goto(origin+'/finance/settings/card-statements');await locked();
+    facts.card_fx={charge:true,linked_refund:true,duplicate_csv:true,matched_and_finalized:true,split_payment:true,
+                   fx_account:true,fx_quote:true,original_currencies:true,group_lifecycle:true,logout_locked:true};
+    return finish();
+  }
   if(phase==='account-cleanup-batch'){
     const {token}=await login();
     const manager=async()=>{await bottom.getByRole('link',{name:'設定',exact:true}).click();await page.getByRole('link',{name:'帳戶管理',exact:true}).click();};
@@ -312,6 +558,55 @@ async function main() {
       assert.equal(restoredRows.find(a=>a.id==='LinkedTarget').opening_amount,'200.5');
       facts.advanced_merge={opening_combined:true,alias_preserved:true,transfer_fee_group:true,self_transfer_refused:true,restored_openings:true};
     }
+    if(await f.locator('option[value=merge-aligned]').count()){
+      step='align different opening dates and restore their original anchors';
+      await f.getByLabel('操作方式',{exact:true}).selectOption('merge-aligned');
+      await f.getByLabel('來源帳戶',{exact:true}).selectOption('AlignedSource');
+      await f.getByLabel('合併目標',{exact:true}).selectOption('AlignedTarget');
+      p=await preview();
+      assert(p.can_confirm);assert(p.opening.source_date<p.opening.target_date);
+      assert.equal(p.opening.source_movement,'-1.25');
+      assert.equal(p.opening.combined,'299.5');
+      await page.getByText('合併期初 NT$ 299.50',{exact:true}).waitFor();
+      assert.match(await page.locator('#account-cleanup-plan').innerText(),/歷史餘額顯示未知/);
+      listingAck=response('GET','portal/account-operations');
+      await confirm('合成對齊來源','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;
+      await settled();
+      const aligned=listing.rows.find(row=>row.source==='AlignedSource'&&row.kind==='merge-aligned');
+      assert(aligned);
+      const undo=await restore(aligned.id,'合成對齊來源');
+      assert.deepEqual(undo.opening,p.opening);
+      facts.aligned_merge={boundary_preview:true,movement:true,history_scope:true,restored:true};
+    }
+    if(await f.locator('option[value=merge-single]').count()){
+      step='merge one unknown opening with an explicitly supplied signed balance';
+      await f.getByLabel('操作方式',{exact:true}).selectOption('merge-single');
+      await f.getByLabel('來源帳戶',{exact:true}).selectOption('SingleSource');
+      await f.getByLabel('合併目標',{exact:true}).selectOption('SingleTarget');
+      await page.getByText(/請核對 合成缺期初 在/).waitFor();
+      await f.getByLabel('缺少的期初（TWD，可為負數）',{exact:true}).fill('-4.25');
+      p=await preview();assert(p.can_confirm);assert.equal(p.opening.provided_for,'target');assert.equal(p.opening.combined,'96');
+      await page.getByText('合併期初 NT$ 96',{exact:true}).waitFor();
+      await page.getByText('目標補入期初 −NT$ 4.25',{exact:true}).waitFor();
+      listingAck=response('GET','portal/account-operations');
+      await confirm('合成有期初','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;await settled();
+      const single=listing.rows.find(row=>row.source==='SingleSource'&&row.kind==='merge-single');assert(single);
+      const undo=await restore(single.id,'合成有期初');assert.deepEqual(undo.opening,p.opening);
+      facts.single_merge={signed_input:true,confirmed_date:true,unknown_restored:true};
+    }
+    if(await f.locator('option[value=merge-references]').count()){
+      step='merge and restore an account template reference';
+      await f.getByLabel('操作方式',{exact:true}).selectOption('merge-references');
+      await f.getByLabel('來源帳戶',{exact:true}).selectOption('RefsSource');
+      await f.getByLabel('合併目標',{exact:true}).selectOption('RefsTarget');
+      p=await preview();assert(p.can_confirm);assert.deepEqual(p.references,[{type:'template',name:'合成轉移範本'}]);
+      await page.locator('#account-cleanup-plan').getByText('範本 · 合成轉移範本',{exact:true}).waitFor();
+      listingAck=response('GET','portal/account-operations');
+      await confirm('合成範本來源','確認合併帳戶');listing=(await envelope(await listingAck,200)).data;await settled();
+      const operation=listing.rows.find(row=>row.source==='RefsSource'&&row.kind==='merge-references');assert(operation);
+      const undo=await restore(operation.id,'合成範本來源');assert.deepEqual(undo.references,p.references);
+      facts.reference_merge={preview_references:true,restored_references:true};
+    }
     if(await f.locator('option[value=delete-linked]').count()){
       step='expired account operations stay separate from restorable entries';
       await page.getByText('到期紀錄（1 筆）',{exact:true}).click();
@@ -353,7 +648,7 @@ async function main() {
         await bulk.getByLabel('批次操作',{exact:true}).selectOption(action);
         await bulk.getByRole('checkbox',{name:/合成批次支出0/}).check();
         await bulk.getByRole('checkbox',{name:/合成批次支出1/}).check();
-        await bulk.locator('#bulk-value').selectOption({label:valueLabel});
+        if(valueLabel)await bulk.locator('#bulk-value').selectOption({label:valueLabel});
         const ack=response('POST','portal/bulk-edit/preview');
         await bulk.getByRole('button',{name:'預覽批次整理',exact:true}).click();
         const plan=(await envelope(await ack,200)).data;
@@ -377,8 +672,83 @@ async function main() {
         await page.getByText('已確認更新 2 筆紀錄。',{exact:true}).waitFor();
       }
       facts.bulk_edit={category:true,add_tag:true,remove_tag:true,selected_only:true,lost_ack_same_key:true};
+      if(await bulk.locator('option[value=move]').count()){
+        step='move selected ordinary transactions to a different account';
+        await bulk.getByRole('button',{name:'選取已載入收支',exact:true}).click();
+        assert.equal(await bulk.locator('input[name=transaction]:checked').count(),2);
+        await bulk.getByRole('button',{name:'清除選取',exact:true}).click();
+        assert.equal(await bulk.locator('input[name=transaction]:checked').count(),0);
+        const moved=await bulkPreview('move','合成刪除對手');
+        assert.deepEqual(moved.totals,{income:'0',expense:'13.75'});
+        ack=response('POST','portal/bulk-edit/confirm');await button('確認批次整理').click();
+        assert.equal((await envelope(await ack,200)).data.status,'updated');
+        await page.getByText('已確認搬移 2 筆紀錄。',{exact:true}).waitFor();
+        step='bulk delete previews the same IDs and totals';
+        const deleted=await bulkPreview('delete');
+        assert.deepEqual(deleted.rows.map(row=>row.id),moved.rows.map(row=>row.id));
+        assert(deleted.rows.every(row=>row.account==='合成刪除對手'));
+        assert.deepEqual(deleted.totals,moved.totals);
+        ack=response('POST','portal/bulk-edit/confirm');await button('確認批次刪除').click();
+        assert.equal((await envelope(await ack,200)).data.status,'updated');
+        await page.getByText('已確認刪除 2 筆紀錄。',{exact:true}).waitFor();
+        step='bulk restore through recent trash preserves ids';
+        await bottom.getByRole('link',{name:'設定',exact:true}).click();
+        await page.getByRole('link',{name:'最近刪除 · 30 天內復原',exact:true}).click();
+        await button('批次復原收支').click();
+        await bulk.getByRole('button',{name:'選取已載入收支',exact:true}).click();
+        assert.equal(await bulk.locator('input[name=transaction]:checked').count(),2);
+        ack=response('POST','portal/bulk-edit/preview');await button('預覽批次復原').click();
+        const revived=(await envelope(await ack,200)).data;
+        assert.deepEqual(revived.rows.map(row=>row.id).sort(),moved.rows.map(row=>row.id).sort());
+        assert.deepEqual(revived.totals,moved.totals);
+        ack=response('POST','portal/bulk-edit/confirm');await button('確認批次復原').click();
+        assert.equal((await envelope(await ack,200)).data.status,'updated');
+        await page.getByText('已確認復原 2 筆紀錄。',{exact:true}).waitFor();
+        assert.equal(await page.getByText('目前沒有可復原的紀錄。',{exact:true}).count(),1);
+        facts.bulk_financial={select_and_clear:true,move_account:true,delete_preview:true,restore_ids:true,totals:true};
+      }
       await tools();await settled();
     }
+    await bottom.getByRole('link',{name:'設定',exact:true}).click();
+    if(await button('帳務整理工具').count()){
+      step='open organization tools and preview duplicate category merge';
+      ack=response('GET','portal/organization');await button('帳務整理工具').click();
+      const initial=(await envelope(await ack,200)).data;
+      const org=page.locator('#organization-preview');await org.waitFor();
+      const plan=async()=>{
+        const waiting=response('POST','portal/organization/preview');await org.getByRole('button',{name:'預覽帳務整理',exact:true}).click();
+        const result=(await envelope(await waiting,200)).data;
+        assert.deepEqual(result.blockers,[]);return result;
+      };
+      const apply=async(draft)=>{
+        const confirmation=page.locator('#organization-confirm'),submit=confirmation.getByRole('button');
+        assert(await submit.isDisabled());await confirmation.locator('input').fill('wrong');assert(await submit.isDisabled());
+        await confirmation.locator('input').fill(draft.confirm);
+        const waiting=response('POST','portal/organization/confirm'),updated=response('GET','portal/organization');
+        await submit.click();assert.deepEqual((await envelope(await waiting,200)).data,{status:'updated',count:1});
+        const result=(await envelope(await updated,200)).data;
+        await org.locator('fieldset').and(page.locator(':enabled')).waitFor();return result;
+      };
+      const source=initial.categories.find(row=>row.name==='合成待合併分類');assert(source.available);
+      await org.getByLabel('來源分類',{exact:true}).selectOption(source.id);
+      await org.getByLabel('目標分類',{exact:true}).selectOption('food');
+      const merged=await plan();assert.equal(merged.rows[0].name,'合成分類合併交易');assert.equal(merged.refs[0].name,'合成轉移範本');
+      const listing=(await apply(merged));assert.equal(listing.categories.find(row=>row.id===source.id).available,false);
+      step='purge one expired standalone transaction with typed confirmation';
+      await org.getByLabel('整理項目',{exact:true}).selectOption('purge');
+      const purge=await plan();assert.deepEqual(purge.rows.map(row=>row.name),['合成到期清理交易']);await apply(purge);
+      step='undo selected bulk metadata event and refuse stale event';
+      const event=initial.batches.find(row=>row.count===1&&row.name==='批次加入標籤');assert(event);
+      await org.getByLabel('整理項目',{exact:true}).selectOption('bulk-undo');
+      await org.getByLabel('批次操作',{exact:true}).selectOption(event.id);
+      const undo=await plan();assert.deepEqual(undo.rows.map(row=>row.name),['合成批次復原交易']);
+      await page.locator('#organization-plan').getByText('移除標籤「合成批次標籤」',{exact:true}).waitFor();await apply(undo);
+      const waiting=response('POST','portal/organization/preview');await org.getByRole('button',{name:'預覽帳務整理',exact:true}).click();
+      const blocked=(await envelope(await waiting,200)).data;assert.match(blocked.blockers[0],/已變更/);
+      await page.locator('#organization-plan').getByRole('alert').waitFor();assert.equal(await page.locator('#organization-confirm').count(),0);
+      facts.organization={category_merge:true,purge_preview:true,typed_confirmation:true,bulk_undo:true,changed_undo_refused:true};
+    }
+    await tools();await settled();
     await setOffline(true);assert.equal(await page.locator('#account-cleanup-plan').count(),0);assert(await button('重新讀取帳戶').isDisabled());await setOffline(false);await page.locator('#account-cleanup-form').waitFor();assert.equal(txPosts().length,0);await privateStorage(token);await logout();await page.goto(origin+'/finance/settings/accounts/cleanup');await locked();
     facts.account_cleanup_batch={empty_preview:true,typed_confirmation:true,lost_cleanup_ack_same_key:true,empty_restore:true,merge_preview:true,merge_preserves_ids:true,merge_restore:true,changed_restore_refused:true,blocked_dependencies:true,no_financial_rows:true,offline_disabled:true,logout_deep_link_locked:true};return finish();
   }
@@ -645,6 +1015,24 @@ async function main() {
     await bottom.getByRole('link',{name:'每日明細',exact:true}).click();assert.equal(await row('合成｜標籤收支').count(),2);
     await settings();await page.getByRole('link',{name:'分類管理',exact:true}).click();await page.locator('[data-a=metadata-edit][data-key="'+main+'"]').click();f=page.locator('#portal-metadata-form');await f.getByRole('checkbox').uncheck();
     ack=response('POST','portal/categories/update');await f.getByRole('button',{name:'儲存分類',exact:true}).click();await envelope(await ack,200);await page.getByText('已儲存，記帳選單已更新。',{exact:true}).waitFor();
+    if(await page.locator('[data-a=metadata-structure][data-key="'+child+'"]').count()){
+      step='promote and reparent category while preserving original classification ID';
+      const rearrange=async (parent,order)=>{
+        await page.locator('[data-a=metadata-structure][data-key="'+child+'"]').click();
+        const form=page.locator('#portal-metadata-form');
+        await form.getByLabel('主分類',{exact:true}).selectOption(parent);
+        await form.getByLabel('排序（數字越小越靠前）',{exact:true}).fill(order);
+        const changed=response('POST','portal/categories/structure'),meta=response('GET','portal/metadata');
+        await form.getByRole('button',{name:'儲存層級與排序',exact:true}).click();
+        assert.equal((await envelope(await changed,200)).data.id,child);
+        const row=(await envelope(await meta,200)).data.categories.find(row=>row.id===child);
+        assert.equal(row.parent_key,parent||null);assert.equal(row.sort_order,Number(order));
+        await page.getByText('已儲存，記帳選單已更新。',{exact:true}).waitFor();
+      };
+      await rearrange('','-15');
+      await rearrange(main,'-10');
+      facts.category_structure={promoted:true,reparented:true,sorted:true,same_id:true};
+    }
     step='offline transfer, durable queue and lost acknowledgement same-key replay';
     await button('新增記錄').click();entry=page.locator('#entry-page');await entry.getByRole('tab',{name:'轉帳／繳卡費',exact:true}).click();
     await entry.getByRole('button',{name:/^轉出帳戶：/}).click();await entry.getByRole('button',{name:'合成銀行',exact:true}).click();
@@ -940,7 +1328,7 @@ async function main() {
     await accounts.waitFor(); await dailyLink.waitFor(); await bottom.getByRole('button',{name:'新增記錄',exact:true}).waitFor();
     assert.equal(await bottom.locator(':scope > *').count(),5);
     assert.equal(await dailyLink.getAttribute('aria-current'),'page');
-    for (const entry of await bottom.locator('[aria-disabled=true]').all()) assert.equal(await entry.getAttribute('href'),null);
+    assert(await bottom.locator('[aria-disabled=true]').evaluateAll(entries=>entries.every(el=>!el.hasAttribute('href'))));
     assert.equal(await bottom.locator('use[href="#i-cal"],use[href="#i-wallet"],use[href="#i-plus"]').count(),3);
     facts.mobile = await bottom.evaluate(el => {
       const fab = el.querySelector('.fab').getBoundingClientRect(), bar = el.getBoundingClientRect();
@@ -1031,8 +1419,9 @@ async function main() {
     await rail.getByRole('link',{name:'每日明細',exact:true}).waitFor();
     assert.equal(await page.locator('.tabbar').isVisible(),false);
     assert.equal(await rail.locator(':scope > *').count(),7);
-    assert.equal(await rail.locator('a[href]').count(),accountsBatch?6:batch?5:2);
-    assert.equal(await rail.locator('[aria-disabled=true]').count(),accountsBatch?1:batch?2:5);
+    assert.equal(await rail.locator('a[href]').count(),planningBatch?7:accountsBatch?6:batch?5:2);
+    assert.equal(await rail.locator('[aria-disabled=true]').count(),planningBatch?0:accountsBatch?1:batch?2:5);
+    if(planningBatch)assert.equal(await rail.getByRole('link',{name:'預算與目標',exact:true}).getAttribute('href'),'/finance/planning');
     assert.equal(await rail.getByRole('link',{name:'帳戶總覽',exact:true}).getAttribute('aria-current'),'page');
     await button('切換為深色').click();
     await shot('desktop-accounts-dark');

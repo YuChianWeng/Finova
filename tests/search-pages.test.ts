@@ -34,4 +34,5 @@ it('keeps the sign of a negative query net with the response currency precision'
   expect(searchSummary({...summary,income:'50',net:'24.5'},3,true)).toContain('收支結餘 24.50');
   expect(searchSummary({...summary,income:'25.5',net:'0'},3,true)).toContain('收支結餘 0');
   expect(searchSummary({...summary,currency:'BTC',expense:'0.00000003',net:'-0.00000003',decimals:8},3,true)).toContain('收支結餘 −0.00000003');
+  expect(searchSummary({...summary,expense:'-30',net:'30'},1,true)).toContain('支出 −30');
 });

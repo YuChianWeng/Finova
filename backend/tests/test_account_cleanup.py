@@ -445,3 +445,86 @@ def test_expired_account_operations_do_not_use_pending_capacity(ledger):
     extra=new(name='合成可新增整理');act(ledger,'accounts/create',extra)
     assert call(ledger,'confirm',req(ledger,draft(extra['id'])))['status']=='updated'
     assert operations(ledger)['pending_count']==2
+
+
+@pytest.mark.parametrize('earlier_is_source',[True,False])
+def test_different_opening_dates_preserve_boundary_transactions_and_restore(ledger,earlier_is_source):
+    source,target=pair(ledger)
+    earlier,later=(source,target) if earlier_is_source else (target,source)
+    confirm(ledger,'opening',inputs(id=earlier,amount='100.25',opening_date='2026-11-01'))
+    confirm(ledger,'opening',inputs(id=later,amount='200',opening_date='2026-11-03'))
+    for amount,when in [('80','2026-10-31T23:59:59+08:00'),('4.25','2026-11-02T23:59:59+08:00'),('5','2026-11-03T00:00:00+08:00')]:
+        create(ledger,account_key=earlier,idempotency_key=key(),amount=amount,occurred_at=when)
+    before={key:find(ledger,key) for key in (source,target)}
+    b=draft(source,target,'merge-aligned')
+    p=call(ledger,'preview',b)
+    assert p['can_confirm'],p['blockers']
+    assert p['opening']['date']=='2026-11-03'
+    assert p['opening']['combined']=='296'
+    assert p['opening']['source_movement' if earlier_is_source else 'target_movement']=='-4.25'
+    request=req(ledger,b)
+    assert call(ledger,'confirm',request)['status']=='updated'
+    assert call(ledger,'confirm',request)['status']=='duplicate'
+    assert find(ledger,target)['opening_date']=='2026-11-03'
+    assert find(ledger,target)['opening_amount']=='296'
+    assert find(ledger,target)['amount']=='291'
+    operation=next(row for row in operations(ledger)['rows'] if row['kind']=='merge-aligned')
+    undo=restore(ledger,operation)
+    assert call(ledger,'preview',undo)['opening']==p['opening']
+    call(ledger,'confirm',req(ledger,undo))
+    for account_id,account in before.items():
+        restored=find(ledger,account_id)
+        assert {f:restored[f] for f in ('opening_date','opening_amount','amount')}=={f:account[f] for f in ('opening_date','opening_amount','amount')}
+
+
+def test_alignment_requires_two_openings_and_refuses_changed_evidence(ledger):
+    source,target=pair(ledger)
+    confirm(ledger,'opening',inputs(id=source))
+    b=draft(source,target,'merge-aligned')
+    assert not call(ledger,'preview',b)['can_confirm']
+    confirm(ledger,'opening',inputs(id=target,opening_date='2026-11-03'))
+    request=req(ledger,b)
+    create(ledger,idempotency_key=key(),account_key=source,occurred_at='2026-11-02T12:00:00+08:00')
+    with ledger.reading() as c:before=frozen(c)
+    with pytest.raises(ApiError) as error:call(ledger,'confirm',request)
+    assert error.value.code=='VERSION_CONFLICT'
+    with ledger.reading() as c:assert frozen(c)==before
+
+
+@pytest.mark.parametrize('missing_side',['source','target'])
+def test_merge_single_uses_explicit_balance_and_restores_unknown(ledger,missing_side):
+    source,target=pair(ledger)
+    missing,known=(source,target) if missing_side=='source' else (target,source)
+    confirm(ledger,'opening',inputs(id=known,amount='100.25',opening_date='2026-11-03'))
+    tx_id=create(ledger,idempotency_key=key(),account_key=missing,amount='3.50',
+                 occurred_at='2026-11-03T00:00:00+08:00')['transaction']['id']
+    b=draft(source,target,'merge-single',missing_amount='-4.25')
+    p=call(ledger,'preview',b)
+    assert p['can_confirm'],p['blockers']
+    assert p['opening']['date']=='2026-11-03'
+    assert p['opening']['provided_for']==missing_side
+    assert p['opening']['combined']=='96'
+    request=req(ledger,b)
+    with pytest.raises(ApiError) as error:
+        call(ledger,'confirm',dict(request,missing_amount='0'))
+    assert error.value.code=='VERSION_CONFLICT'
+    assert call(ledger,'confirm',request)['status']=='updated'
+    assert call(ledger,'confirm',request)['status']=='duplicate'
+    assert find(ledger,target)['opening_amount']=='96'
+    assert find(ledger,target)['amount']=='92.5'
+    undo=restore(ledger,operations(ledger)['rows'][0])
+    assert call(ledger,'preview',undo)['opening']==p['opening']
+    call(ledger,'confirm',req(ledger,undo))
+    assert find(ledger,missing)['opening_amount'] is None
+    assert find(ledger,known)['opening_amount']=='100.25'
+    with ledger.reading() as c:
+        assert tuple(c.execute('SELECT account_key,amount_minor FROM transactions WHERE id=?',(tx_id,)).fetchone())==(missing,350)
+
+
+def test_merge_single_rejects_blank_and_both_unknown_but_accepts_explicit_zero(ledger):
+    source,target=pair(ledger)
+    b=draft(source,target,'merge-single',missing_amount='0')
+    assert not call(ledger,'preview',b)['can_confirm']
+    confirm(ledger,'opening',inputs(id=source))
+    assert not call(ledger,'preview',dict(b,missing_amount=''))['can_confirm']
+    assert call(ledger,'preview',b)['can_confirm']

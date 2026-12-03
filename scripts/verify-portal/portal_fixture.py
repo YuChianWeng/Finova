@@ -35,8 +35,15 @@ EFFICIENCY=(TARGET/'finova_bridge/templates.py').exists()
 ACCOUNT_TOOLS=(TARGET/'finova_bridge/account_tools.py').exists()
 CLEANUP=(TARGET/'finova_bridge/account_cleanup.py').exists()
 ADVANCED_MERGE=(TARGET/'finova_bridge/account_merge.py').exists()
+ALIGNED_MERGE=ADVANCED_MERGE and "'merge-aligned'" in (TARGET/'finova_bridge/account_cleanup.py').read_text()
+SINGLE_MERGE=ALIGNED_MERGE and "'merge-single'" in (TARGET/'finova_bridge/account_cleanup.py').read_text()
+CATEGORY_STRUCTURE=(TARGET/'finova_bridge/category_structure.py').exists()
+ORGANIZATION=(TARGET/'finova_bridge/organization.py').exists()
+CARD_FX=(TARGET/'finova_bridge/card_statements.py').exists()
+PLANNING=(TARGET/'finova_bridge/planning.py').exists()
 ACCOUNT_DELETE=(TARGET/'finova_bridge/account_delete.py').exists()
 BULK_EDIT=(TARGET/'finova_bridge/bulk_edit.py').exists()
+BULK_FINANCIAL=BULK_EDIT and 'bulk_financial=True' in (TARGET/'finova_v2/projection.py').read_text()
 
 
 def migrate_fixture(run,f):
@@ -63,6 +70,7 @@ def fixture_app(run, edge, f, runtime=TARGET, seconds=900):
     edge.accounts=ACCOUNTS and runtime==TARGET
     edge.search=SEARCH and runtime==TARGET
     edge.efficiency=EFFICIENCY and runtime==TARGET
+    edge.planning=PLANNING and runtime==TARGET
     if V2 and runtime!=OLD: migrate_fixture(run,f)
     # Separate interpreters load each package's own exact pins, including during upgrade.
     app = subprocess.Popen([prev.PY,'-IBS',str(SUITE/'serve_fixture.py'),str(runtime),str(f.sandbox_db(run)),
@@ -90,13 +98,13 @@ def browser(run, engine, phase, edge, peer, credential, **options):
            'playwright_version':os.environ.get('FINOVA_PLAYWRIGHT_VERSION','1.55.1'),
            'bundled_chromium':os.environ.get('FINOVA_BUNDLED_CHROMIUM')=='1',
            'engine':engine, 'phase':phase, 'profile':str(run/'profile'), 'credential':credential,
-           'screens':SCREENS.is_dir(), 'v2':getattr(edge,'v2',False),'batch':getattr(edge,'batch',False),'daily':getattr(edge,'daily',False),'accounts':getattr(edge,'accounts',False),'searchBatch':getattr(edge,'search',False),'efficiency':getattr(edge,'efficiency',False), **options}
+           'screens':SCREENS.is_dir(), 'v2':getattr(edge,'v2',False),'batch':getattr(edge,'batch',False),'daily':getattr(edge,'daily',False),'accounts':getattr(edge,'accounts',False),'searchBatch':getattr(edge,'search',False),'efficiency':getattr(edge,'efficiency',False),'planningBatch':getattr(edge,'planning',False), **options}
     home = run/'home'
     env = {'HOME':str(home),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','NODE_PATH':'/fixture/node_modules',
            'TMPDIR':str(run),'PLAYWRIGHT_BROWSERS_PATH':'/ms-playwright','XDG_DATA_HOME':str(home/'.local/share'),
            'XDG_CONFIG_HOME':str(home/'.config'),'XDG_CACHE_HOME':str(home/'.cache')}
     p = subprocess.run(['/usr/bin/node',str(SUITE/'portal_ui.cjs')], input=json.dumps(doc), cwd=run,
-                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch','efficiency-batch','account-tools-batch','account-cleanup-batch') else 83)
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch','efficiency-batch','account-tools-batch','account-cleanup-batch','card-fx-batch','planning-batch') else 83)
     if p.returncode or p.stderr:
         if SCREENS.is_dir():
             (SCREENS/'transport-error.json').write_text(json.dumps(edge.capture))
@@ -165,7 +173,7 @@ def suite(rp, f, root, engine, mode):
                     return 'absent' if value is None else 'null' if value == 'null' else 'exact' if value == exact else 'local-peer' if value.startswith(own+'/') else 'other'
                 rec = {'path':path if path in (f.LOGIN, f.LOGOUT, f.SESSION, f.TX, f.CAT, f.API+'capabilities', f.API+'history', '/during-login')
                                              else path if path.startswith(f.API+'portal/') else 'detail' if re.fullmatch(re.escape(f.TX)+r'/[1-9]\d*',path) else 'other',
-                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'bounded-search' if path in (f.API+'portal/search',f.API+'portal/export') else 'bounded-suggestions' if path==f.API+'portal/suggestions' else 'bounded-balances' if path==f.API+'portal/balance-series' else 'other', 'method':self.command,'status':code,
+                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'bounded-search' if path in (f.API+'portal/search',f.API+'portal/export') else 'bounded-suggestions' if path==f.API+'portal/suggestions' else 'bounded-balances' if path==f.API+'portal/balance-series' else 'card-cycle' if path==f.API+'portal/card-statement' else 'budget-month' if path==f.API+'portal/budget' else 'other', 'method':self.command,'status':code,
                      'origin':shape(self.headers.get('Origin'),own), 'referer':shape(self.headers.get('Referer'),own+'/'),
                      'site':self.headers.get('Sec-Fetch-Site'), 'csrf':self.headers.get('X-Ledger-CSRF') == '1',
                      'cookie':'Cookie' in self.headers, 'authorization':'Authorization' in self.headers, 'tls':self.connection.version()}
@@ -239,13 +247,13 @@ def suite(rp, f, root, engine, mode):
             opts = [x for x in rows if x['method']=='OPTIONS']
             assert len(rows)==len(posts)+len(gets)+len(opts), 'method_surface'
             assert all(not x['cookie'] and x['tls'] in ('TLSv1.2','TLSv1.3') for x in rows), 'cookie_tls'
-            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or BULK_EDIT and re.fullmatch(f.API+r'portal/bulk-edit/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
+            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or BULK_EDIT and re.fullmatch(f.API+r'portal/bulk-edit/(preview|confirm)',x['path']) or CATEGORY_STRUCTURE and x['path']==f.API+'portal/categories/structure' or PLANNING and re.fullmatch(f.API+r'portal/planning/(budget|budget-remove|project|project-budget|project-budget-remove|goal|goal-entry|rule|rule-confirm|rule-skip)',x['path']) or CARD_FX and re.fullmatch(f.API+r'portal/(?:cards/(?:refund|preview|import|match|unmatch|ignore|finalize|reopen)|fx/(?:preview|confirm|account))',x['path']) or ORGANIZATION and re.fullmatch(f.API+r'portal/organization/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
                        x['site']=='same-origin' and x['csrf'] and x['referer'] in ('exact','absent') and x['authorization']==(x['path']!=f.LOGIN) for x in posts), 'exact_origin_posts'
             actual_posts=[x['status'] for x in posts if x['path']==f.TX]
             assert actual_posts == expected_posts, 'expected_browser_posts_'+phase+'_'+str(actual_posts).replace(' ','').replace('[','').replace(']','').replace(',','_')
             assert all(x['status']==200 or phase in ('portal-batch','daily-batch','accounts-batch') and x['status'] in (400,409) for x in posts if x['path']!=f.TX)
             assert gets and all((x['path'] in (f.SESSION,f.CAT,f.TX,f.API+'capabilities',f.API+'history','detail') or x['path'].startswith(f.API+'portal/')) and
-                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='bounded-search' if x['path'] in (f.API+'portal/search',f.API+'portal/export') else x['query']=='bounded-suggestions' if x['path']==f.API+'portal/suggestions' else x['query']=='bounded-balances' if x['path']==f.API+'portal/balance-series' else x['query']=='') and
+                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='bounded-search' if x['path'] in (f.API+'portal/search',f.API+'portal/export') else x['query']=='bounded-suggestions' if x['path']==f.API+'portal/suggestions' else x['query']=='bounded-balances' if x['path']==f.API+'portal/balance-series' else x['query']=='card-cycle' if x['path']==f.API+'portal/card-statement' else x['query']=='budget-month' if x['path']==f.API+'portal/budget' else x['query']=='') and
                                 x['origin']==x['referer']=='absent' and x['authorization'] and not x['csrf'] for x in gets), 'read_scope'
             if peer_options:
                 assert len(opts)==1 and opts[0]['status']==403 and opts[0]['path']==f.TX and not opts[0]['authorization'], 'sibling_preflight'
@@ -323,6 +331,15 @@ def suite(rp, f, root, engine, mode):
                     assert c.execute('SELECT COUNT(*) FROM transactions_trash').fetchone()[0]==0
                     assert c.execute("SELECT COUNT(*) FROM transactions WHERE fee_of_transaction_id IS NOT NULL").fetchone()[0]==1
                     assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_metadata'").fetchone()[0]>=5
+                    if CATEGORY_STRUCTURE:
+                        moves=c.execute("SELECT payload_json FROM raw_events WHERE idempotency_key LIKE 'category-structure:%' ORDER BY id").fetchall()
+                        assert len(moves)==2
+                        promoted, moved=map(lambda row:json.loads(row[0]),moves)
+                        assert promoted['after']['parent_category'] is None and promoted['after']['sort_order']==-15
+                        assert moved['after']['parent_category']==promoted['before']['parent_category']
+                        assert moved['after']['category_key']==promoted['before']['category_key']
+                        assert c.execute('SELECT COUNT(*) FROM transactions WHERE category_key=?',(moved['after']['category_key'],)).fetchone()[0]>=2
+                        report['sqlite']['category_structure']={'moves':2,'history_key_preserved':True}
                     assert c.execute('PRAGMA foreign_key_check').fetchall()==[]
                     assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
                 report['sqlite']['daily_batch']={'transactions':8,'fee_rows':1,'duplicate_transfer_rows_added':0,'trash_remaining':0,'schema_version':2}
@@ -431,6 +448,25 @@ def suite(rp, f, root, engine, mode):
                         transfer=seed_transfer(c,send,now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
                         linked_ids=transfer.ids
                         original_linked=linked_rows(c,linked_ids)
+                    if ALIGNED_MERGE:
+                        earlier=datetime.now(f.TAIPEI)-timedelta(days=1)
+                        for key,label,day,opening in [('AlignedSource','合成對齊來源',earlier.date().isoformat(),10025),
+                                                       ('AlignedTarget','合成對齊目標',stamp[:10],20050)]:
+                            c.execute("""INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,
+                                                              created_at,updated_at,opening_date,opening_balance_minor)
+                                         VALUES(?,?,'TWD','other','bank','living',?,?,?,?)""",(key,label,stamp,stamp,day,opening))
+                        c.commit()
+                        created=seed_create(c,seed_parse({'idempotency_key':'web:'+str(uuid.uuid4()),'type':'expense','amount':'1.25',
+                            'currency':'TWD','account_key':'AlignedSource','category_key':'food','occurred_at':earlier.isoformat()}),
+                            now=datetime.now(f.TAIPEI),request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext)
+                        aligned_id=created.ids[0]
+                    if SINGLE_MERGE:
+                        for key,label,day,opening in [('SingleSource','合成有期初',stamp[:10],10025),
+                                                       ('SingleTarget','合成缺期初',None,None)]:
+                            c.execute("""INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,
+                                                              created_at,updated_at,opening_date,opening_balance_minor)
+                                         VALUES(?,?,'TWD','other','bank','living',?,?,?,?)""",(key,label,stamp,stamp,day,opening))
+                        c.commit()
                     if ACCOUNT_DELETE:
                         for key,label in [('DeleteSource','合成刪除來源'),('DeleteOther','合成刪除對手')]:
                             c.execute("INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,created_at,updated_at) VALUES(?,?,'TWD','other','bank','living',?,?)",(key,label,stamp,stamp))
@@ -462,35 +498,152 @@ def suite(rp, f, root, engine, mode):
                                               ('tags',{'id':'webtag:'+str(uuid.uuid4()),'name':'合成批次標籤'})]:
                                 seed_metadata(c,kind,'create',dict(body,idempotency_key='web:'+str(uuid.uuid4())),
                                               now=datetime.now(f.TAIPEI),origin=change_origin,check_enabled=lambda:None)
+                    if ORGANIZATION:
+                        from finance_core.write import delete_transaction
+                        from finova_bridge import bulk_edit,templates
+                        now=datetime.now(f.TAIPEI)
+                        make_key=lambda:'web:'+str(uuid.uuid4())
+                        for key,label in [('RefsSource','合成範本來源'),('RefsTarget','合成範本目標'),('RefsOther','合成帳務整理樣本')]:
+                            c.execute("INSERT INTO accounts(account_key,display_name,currency,account_type,account_group,bucket,created_at,updated_at) VALUES(?,?,'TWD','other','bank','living',?,?)",(key,label,stamp,stamp))
+                        c.commit()
+                        source_category='webcat:'+str(uuid.uuid4())
+                        seed_metadata(c,'categories','create',{'id':source_category,'name':'合成待合併分類','kind':'expense',
+                            'parent_key':None,'idempotency_key':make_key()},now=now,origin=change_origin,check_enabled=lambda:None)
+                        template_id='webtpl:'+str(uuid.uuid4())
+                        templates.mutate(c,'create',{'id':template_id,'name':'合成轉移範本','idempotency_key':make_key(),
+                            'template':{'type':'expense','amount':'1.25','currency':'TWD','account_key':'RefsSource',
+                                        'category_key':source_category,'merchant':'測試','note':None,'tag_ids':[]}},
+                            now=now,origin=change_origin,check_enabled=lambda:None)
+                        def organization_entry(category,merchant):
+                            draft=seed_parse({'idempotency_key':make_key(),'type':'expense','amount':'2.50','currency':'TWD',
+                                'account_key':'RefsOther','category_key':category,'occurred_at':stamp,'merchant':merchant})
+                            return seed_create(c,draft,now=now,request_id=str(uuid.uuid4()),check_enabled=lambda:None,authorized=nullcontext).ids[0]
+                        category_tx=organization_entry(source_category,'合成分類合併交易')
+                        undo_tx=organization_entry('food','合成批次復原交易')
+                        purge_tx=organization_entry('food','合成到期清理交易')
+                        delete_transaction(c,purge_tx,expected_version=1,now=now-timedelta(days=45),origin=change_origin)
+                        tag_id=c.execute("SELECT tag_id FROM tags WHERE name='合成批次標籤'").fetchone()[0]
+                        batch={'action':'add-tag','value':tag_id,'ids':[undo_tx]}
+                        batch_plan,*_=bulk_edit.prepare(c,batch,now=now)
+                        bulk_edit.mutate(c,dict(batch,expected_preview=batch_plan['proof'],idempotency_key=make_key()),
+                            now=now,origin={**change_origin,'request_id':str(uuid.uuid4())},check_enabled=lambda:None)
                 f.arm(run);edge.drop_cleanup_ack=True
                 edge.drop_bulk_ack=BULK_EDIT
                 with fixture_app(run,edge,f):ui(run,'account-cleanup-batch',cred)
                 assert edge.drop_cleanup_ack is False and edge.drop_bulk_ack is False
                 with closing(sqlite3.connect(db)) as c:
-                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==3+3*ADVANCED_MERGE+5*ACCOUNT_DELETE
+                    assert c.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]==3+3*ADVANCED_MERGE+5*ACCOUNT_DELETE+ALIGNED_MERGE+2*ORGANIZATION
                     assert {r[0] for r in c.execute("SELECT id FROM transactions WHERE account_key='CleanupTarget'")}==set(seeded)
                     assert c.execute("SELECT COUNT(*) FROM transactions WHERE account_key='CleanupSource'").fetchone()[0]==0
-                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'account-cleanup:%'").fetchone()[0]==5+2*ADVANCED_MERGE+2*ACCOUNT_DELETE
-                    assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action='update'").fetchone()[0]==6+6*ADVANCED_MERGE+6*BULK_EDIT
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'account-cleanup:%'").fetchone()[0]==5+2*ADVANCED_MERGE+2*ACCOUNT_DELETE+2*ALIGNED_MERGE+2*SINGLE_MERGE+2*ORGANIZATION
+                    assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action='update'").fetchone()[0]==6+6*ADVANCED_MERGE+6*BULK_EDIT+2*BULK_FINANCIAL+2*ALIGNED_MERGE+3*ORGANIZATION
                     if ADVANCED_MERGE:
                         assert linked_rows(c,linked_ids)==[(id,key,3,amount,group,fee)
                                                           for id,key,_,amount,group,fee in original_linked]
                         assert c.execute("SELECT account_key FROM account_aliases WHERE alias='合成進階別名'").fetchone()[0]=='LinkedSource'
                         assert c.execute("SELECT opening_balance_minor FROM accounts WHERE account_key='LinkedTarget'").fetchone()[0]==20050
                         report['sqlite']['advanced_merge']={'financial_rows_added':0,'versions':[3,3,3],'target_opening_restored':True,'alias_preserved':True}
+                    if ALIGNED_MERGE:
+                        assert c.execute('SELECT account_key,version FROM transactions WHERE id=?',(aligned_id,)).fetchone()==('AlignedSource',3)
+                        assert c.execute("SELECT opening_balance_minor FROM accounts WHERE account_key='AlignedTarget'").fetchone()[0]==20050
+                        report['sqlite']['aligned_merge']={'opening_restored':True,'transaction_preserved':True}
+                    if SINGLE_MERGE:
+                        assert c.execute("SELECT opening_date,opening_balance_minor FROM accounts WHERE account_key='SingleTarget'").fetchone()==(None,None)
+                        report['sqlite']['single_merge']={'unknown_restored':True}
                     if ACCOUNT_DELETE:
                         assert [r[2] for r in linked_rows(c,deleted_group)]==[2,2,2]
                         assert c.execute("SELECT COUNT(*) FROM transactions_trash").fetchone()[0]==0
-                        assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action IN ('delete','restore')").fetchone()[0]==10
+                        assert c.execute("SELECT COUNT(*) FROM transaction_history WHERE action IN ('delete','restore')").fetchone()[0]==10+4*BULK_FINANCIAL+ORGANIZATION
                         report['sqlite']['account_delete']={'restored':5,'versions_preserved':True,'expired_rows_retained':1}
                     if BULK_EDIT:
-                        assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'bulk-edit:%'").fetchone()[0]==3
+                        assert c.execute("SELECT COUNT(*) FROM raw_events WHERE idempotency_key LIKE 'bulk-edit:%'").fetchone()[0]==3+3*BULK_FINANCIAL+ORGANIZATION
                         assert c.execute("SELECT COUNT(*) FROM transaction_tags").fetchone()[0]==0
-                        assert c.execute("SELECT COUNT(*) FROM transactions WHERE category_key=? AND id IN (?,?) AND version=5",
-                                         (category_id,*ordinary)).fetchone()[0]==2
+                        versions=7 if BULK_FINANCIAL else 5
+                        assert c.execute("SELECT COUNT(*) FROM transactions WHERE category_key=? AND id IN (?,?) AND version=?",
+                                         (category_id,*ordinary,versions)).fetchone()[0]==2
                         report['sqlite']['bulk_edit']={'edited':2,'events':3,'versions':[5,5],'no_new_transactions':True}
+                    if BULK_FINANCIAL:
+                        assert c.execute("SELECT COUNT(*) FROM transactions WHERE account_key='DeleteOther' AND id IN (?,?)",
+                                         ordinary).fetchone()[0]==2
+                        flow=c.execute("SELECT action,COUNT(*) FROM transaction_history WHERE transaction_id IN (?,?) GROUP BY action",
+                                       ordinary).fetchall()
+                        assert dict(flow)=={'create':2,'delete':4,'restore':4,'update':8}
+                        report['sqlite']['bulk_financial']={'moved_and_restored':2,'versions':[7,7],'empty_trash':True}
+                    if ORGANIZATION:
+                        assert c.execute('SELECT category_key,amount_minor FROM transactions WHERE id=?',(category_tx,)).fetchone()==('food',250)
+                        assert c.execute('SELECT is_hidden FROM categories WHERE category_key=?',(source_category,)).fetchone()==(1,)
+                        assert c.execute('SELECT version,amount_minor FROM transactions WHERE id=?',(undo_tx,)).fetchone()==(3,250)
+                        assert [r[0] for r in c.execute('SELECT action FROM transaction_history WHERE transaction_id=? ORDER BY id',(purge_tx,))]==['create','delete','purge']
+                        assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_organization'").fetchone()[0]==3
+                        data=templates.stored(c,template_id)['template']
+                        assert data['account_key']=='RefsSource' and data['category_key']=='food'
+                        report['sqlite']['organization']={'metadata_restored':True,'source_hidden':True,'audit_preserved':True,'operation_events':3}
                     assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
                 report['sqlite']['account_cleanup_batch']={'financial_rows_added':0,'cleanup_events':5,'moved_ids_preserved':2,'row_updates':6,'schema_version':2,'lost_ack_replay_added':0}
+
+        def card_fx_case():
+            assert CARD_FX
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp); db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                now=datetime.now(f.TAIPEI)
+                stamp=now.replace(microsecond=0).isoformat()
+                close=now.date()-timedelta(days=1)
+                opening=close-timedelta(days=65)
+                with closing(sqlite3.connect(db)) as c, c:
+                    c.execute("INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,opening_date,opening_balance_minor,created_at,updated_at) VALUES('PBank','合成付款銀行','other','bank','TWD','living',?,200000,?,?)",(opening.isoformat(),stamp,stamp))
+                    c.execute("INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,is_debt,opening_date,opening_balance_minor,statement_day,due_day,created_at,updated_at) VALUES('PCard','合成信用卡','credit_card','credit_card','TWD','living',1,?,0,?,5,?,?)",(opening.isoformat(),close.day,stamp,stamp))
+                f.arm(run)
+                with fixture_app(run,edge,f):
+                    ui(run,'card-fx-batch',cred,[200],cardFixture={'close':close.isoformat(),'opening':opening.isoformat(),'today':now.date().isoformat()})
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute("SELECT transaction_type,signed_amount_minor FROM transactions WHERE account_key='PCard' ORDER BY id").fetchall()==[
+                        ('expense',-10000),('adjustment',3000),('credit_card_payment',3000),('credit_card_payment',4000)]
+                    fee=c.execute("SELECT currency,amount_minor FROM transactions WHERE fee_of_transaction_id IS NOT NULL").fetchall()
+                    assert fee==[('TWD',600)]
+                    assert c.execute("SELECT currency,amount_minor,version FROM transactions WHERE transfer_leg='in' AND transaction_type='transfer'").fetchall()==[('USD',2150,3)]
+                    assert c.execute("SELECT COUNT(*) FROM transactions_trash").fetchone()[0]==0
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_card_refund'").fetchone()[0]==1
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_card_statement'").fetchone()[0]==5
+                    assert c.execute("SELECT COUNT(*) FROM meta WHERE substr(key,1,21)='finova.card-match.v1:'").fetchone()[0]==2
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['card_fx']={'card_rows':4,'fx_restored_versions':3,'refund_events':1,
+                                            'statement_events':5,'trash_empty':True}
+
+        def planning_case():
+            assert PLANNING
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp); db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                now=datetime.now(f.TAIPEI)
+                stamp=now.replace(microsecond=0).isoformat()
+                opening=now.date()-timedelta(days=35)
+                with closing(sqlite3.connect(db)) as c, c:
+                    c.execute("INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,opening_date,opening_balance_minor,created_at,updated_at) VALUES('QBank','合成目標銀行','other','bank','TWD','living',?,125000,?,?)",(opening.isoformat(),stamp,stamp))
+                f.arm(run)
+                with fixture_app(run,edge,f):
+                    ui(run,'planning-batch',cred,[200],planFixture={'today':now.date().isoformat()})
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute("SELECT amount_minor,rollover FROM budgets ORDER BY effective_from").fetchall()==[(10000,1),(12000,1)]
+                    assert c.execute("SELECT COUNT(*) FROM project_budgets").fetchone()[0]==1
+                    assert c.execute("SELECT COUNT(*) FROM savings_goals").fetchone()[0]==2
+                    assert c.execute("SELECT amount_minor FROM savings_goal_entries ORDER BY rowid").fetchall()==[(30000,),(-5000,)]
+                    assert c.execute("SELECT status FROM recurring_occurrences").fetchall()==[('confirmed',)]
+                    assert c.execute("SELECT amount_minor FROM transactions WHERE project_id IS NOT NULL").fetchall()==[(8000,)]
+                    assert c.execute("SELECT amount_minor FROM transactions WHERE recurring_rule_id IS NOT NULL").fetchall()==[(2000,)]
+                    assert c.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]==3
+                    assert c.execute("SELECT COUNT(*) FROM raw_events WHERE event_type='finance_planning'").fetchone()[0]==10
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['planning']={'budget_rows':2,'project_expenses':1,'goals':2,'goal_entries':2,
+                                              'confirmed_occurrences':1,'planning_audits':10}
+
+        if mode=='planning':
+            planning_case()
+            return report
+
+        if mode=='card-fx':
+            card_fx_case()
+            return report
 
         if mode=='cleanup':
             cleanup_case()
@@ -731,6 +884,8 @@ def suite(rp, f, root, engine, mode):
             if EFFICIENCY:efficiency_case()
             if ACCOUNT_TOOLS:account_tools_case()
             if CLEANUP:cleanup_case()
+            if CARD_FX:card_fx_case()
+            if PLANNING:planning_case()
             operator_case()
         return report
 
@@ -740,7 +895,7 @@ def main():
     assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
     assert re.search(r'^CapEff:\s+0+$',Path('/proc/self/status').read_text(),re.M)
     engine, mode = sys.argv[1:]
-    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts','search','efficiency','account-tools','cleanup')
+    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts','search','efficiency','account-tools','cleanup','card-fx','planning')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir='/tmp',prefix='finova-portal-') as temp:
         root = Path(temp)

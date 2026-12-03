@@ -18,7 +18,7 @@ import { accountDirectory, accountRows, calendar, cashDetail, cashGroups, cashRo
   isCashExpense, isPortalTransaction, loading, missingHistory, privateNav, readFailure, recentScope, RECENT_LIMIT, type Tab } from "./ui/private-ledger";
 import {searchFields,searchSummary,reportRows,formQuery} from './ui/search-pages';
 import {BulkEditor} from './ui/bulk-edit';
-import { monthOf, monthStart, today, weekStart } from "./lib/dates";
+import { addDays, monthOf, monthStart, today, weekStart } from "./lib/dates";
 import { emptyState } from "./ui/components";
 import {accountsPage,accountManagement,balanceForm,type AccountsData,type AccountDraft,type BalancePreview} from './ui/account-pages';
 let accountsData:AccountsData|null=null,accountDraft:AccountDraft|null=null,balanceDraft:AccountDraft|null=null,balancePreview:BalancePreview|null=null;
@@ -27,6 +27,15 @@ let accountRequest:{path:string;body:Record<string,unknown>}|null=null,previewIn
 const accountRoutes=['accounts','settings-accounts','opening','reconcile','account-tools','account-cleanup'];
 import {AccountTools} from './ui/account-tools';
 import {AccountCleanup} from './ui/account-cleanup';
+import {OrganizationPanel} from './ui/organization';
+import {CardPanel} from './ui/card-panel';
+import {FxPanel} from './ui/fx-panel';
+import {PlanningPanel,type PlanAction} from './ui/planning-panel';
+const planningPanel=new PlanningPanel(()=>canSend()&&current().name==='planning',()=>paint(),()=>void readLedger());
+import type {CardAction} from './ui/card-panel';
+const cardPanel=new CardPanel(()=>canSend()&&current().name==='card-statements',()=>paint(),()=>void readLedger());
+const fxPanel=new FxPanel(()=>canSend()&&current().name==='exchange',()=>paint(),()=>void readLedger());
+const organizationPanel=new OrganizationPanel(()=>canSend()&&current().name==='settings',()=>paint(),()=>readLedger());
 const accountCleanup=new AccountCleanup({canSend:()=>canSend(),paint:()=>paint(),blockedReason:()=>flushing?'正在同步紀錄，請完成後再整理帳戶。':pending===null?'正在讀取此裝置的待同步紀錄。':pending.length?'此裝置尚有待同步或待處理紀錄，請先完成同步／核對再整理帳戶。':'',updated:async()=>{await readLedger();await loadAccounts();}});
 const accountTools=new AccountTools({canSend:()=>canSend(),paint:()=>paint(),updated:async()=>{await readLedger();await loadAccounts();}});
 
@@ -39,7 +48,7 @@ let templateRequest:{action:'create'|'update'|'delete';body:Record<string,unknow
 import {metadataPage,type Metadata} from './ui/metadata-pages';
 import {newIdempotencyKey} from './api/client';
 let metadata:Metadata|null=null,metadataDraft:Record<string,string>|null=null,metadataBusy=false,metadataUncertain=false;
-let metadataRequest:{kind:'categories'|'tags';action:'create'|'update'|'delete';body:Record<string,unknown>}|null=null;
+let metadataRequest:{kind:'categories'|'tags';action:'create'|'update'|'delete'|'structure';body:Record<string,unknown>}|null=null;
 
 import {homePage,reportPage,settingsPage,trashPage,editForm,changeList,
   type PortalReport,type PortalSettings,type TrashItem,type Change} from './ui/portal-pages';
@@ -80,6 +89,15 @@ const bulkEditor=new BulkEditor({
     if(historyOpen&&historyQuery.mode!=='report')await readHistory();
   },
 });
+const bulkRestore=new BulkEditor({
+  canSend:()=>canSend()&&current().name==='trash'&&!portalBusy&&!mutationBusy,
+  paint:()=>paint(),
+  updated:async()=>{
+    await readLedger();
+    if(current().name==='trash')await loadPortal(true);
+  },
+},undefined,true);
+const activeBulk=()=>current().name==='trash'?bulkRestore:bulkEditor;
 const chrome = new Map<string, string>();
 const live = () => !logoutRunning && ownerActive();
 const multi = () => !!capabilities?.features.income_create;
@@ -89,13 +107,13 @@ const ledgerBadge = () => `<span class="ios-pill ${app.online ? "" : "offline"}"
 const privateCatalog = (c: Catalog): Catalog => ({ ...c,
   accounts: c.accounts.filter((a) => (capabilities?.write_scope.account_groups ?? ['cash']).includes(a.group) && a.currency === "TWD" && a.can_record && !a.is_archived),
   categories: c.categories.filter((x) => (x.kind === "expense" || multi() && x.kind === 'income') && !x.is_hidden),
-  projects_active: [], tags: capabilities?.features.transaction_tags ? c.tags : [],
+  projects_active: capabilities?.features.planning ? c.projects_active : [], tags: capabilities?.features.transaction_tags ? c.tags : [],
 });
 
 function lockView() {
   generation++;
   templatesData=null;templateDraft=null;templateReturn=null;templateBusy=false;templateUncertain=false;templateMessage='';templateRequest=null;templateTurn++;
-  accountTools.reset();accountCleanup.reset();bulkEditor.reset();accountsData=null;accountDraft=null;balanceDraft=null;balancePreview=null;accountBusy=false;accountUncertain=false;accountRequest=null;previewInputs=null;accountMessage='';accountTurn++;
+  accountTools.reset();accountCleanup.reset();organizationPanel.reset();cardPanel.reset();fxPanel.reset();planningPanel.reset();bulkEditor.reset();bulkRestore.reset();accountsData=null;accountDraft=null;balanceDraft=null;balancePreview=null;accountBusy=false;accountUncertain=false;accountRequest=null;previewInputs=null;accountMessage='';accountTurn++;
   metadata=null;metadataDraft=null;metadataBusy=false;metadataUncertain=false;metadataRequest=null;
   pageReport=null;settingsInfo=null;trashItems=null;portalBusy=false;portalMessage="";portalTurn++;portalLoaded="";
   editing=false;deleteConfirm=false;mutationBusy=false;mutationMessage="";changes=null;editDraft={};
@@ -123,10 +141,11 @@ function paintChrome(id: string, html: string) {
 function activeTab(): Tab {
   const name=current().name;
   if(name==='accounts'||name==='reconcile')return 'accounts';
+  if(name==='planning'&&capabilities?.features.planning)return 'planning';
   if(expanded()){
     if(name==='overview')return 'home';
     if(name==='reports')return 'reports';
-    if(['settings','trash','more','categories','tags','templates','settings-accounts','opening','account-tools','account-cleanup'].includes(name))return 'settings';
+    if(['settings','trash','more','categories','tags','templates','settings-accounts','opening','account-tools','account-cleanup','card-statements','exchange'].includes(name))return 'settings';
   }
   return 'daily';
 }
@@ -134,7 +153,7 @@ function paintTop(owner: boolean, entry: boolean) {
   const tab = activeTab(), enabled = formReady() && !saving;
   document.body.classList.toggle("ios-unlocked", owner);
   document.body.classList.toggle("ios-entry-open", entry);
-  const nav = owner && !entry ? privateNav(tab, enabled, expanded()) : { rail: "", foot: "", bottom: "" };
+  const nav = owner && !entry ? privateNav(tab, enabled, expanded(), !!capabilities?.features.planning) : { rail: "", foot: "", bottom: "" };
   paintChrome("#railnav", nav.rail);
   paintChrome("#railfoot", nav.foot);
   paintChrome("#tabbar", nav.bottom);
@@ -142,7 +161,7 @@ function paintTop(owner: boolean, entry: boolean) {
     paintChrome("#topin", `<div class="ios-brand"><img src="/finance/logo-192.png" alt="" width="32" height="32"><div><b>Finova</b><span>私人記帳</span></div></div>${ledgerBadge()}`);
     return;
   }
-  const title = detail ? (multi() ? '記錄詳情' : "支出詳情") : ({"account-cleanup":"刪除／合併與復原","account-tools":"批次期初與帳戶工具",opening:"期初設定","settings-accounts":"帳戶管理",reconcile:"對帳",templates:"常用記帳範本"} as Record<string,string>)[current().name] || (current().name === "new" ? "新增記錄" : historyOpen ? "歷史明細" : tab === "accounts" ? "帳戶總覽" : tab === "home" ? "首頁概覽" : tab === "reports" ? "收支報表" : tab === "settings" ? (current().name==='categories'?'分類管理':current().name==='tags'?'標籤管理':'設定') : "每日明細");
+  const title = detail ? (multi() ? '記錄詳情' : "支出詳情") : ({"planning":"預算、專案與目標","card-statements":"信用卡帳單與對帳","exchange":"跨幣別轉帳","account-cleanup":"刪除／合併與復原","account-tools":"批次期初與帳戶工具",opening:"期初設定","settings-accounts":"帳戶管理",reconcile:"對帳",templates:"常用記帳範本"} as Record<string,string>)[current().name] || (current().name === "new" ? "新增記錄" : historyOpen ? "歷史明細" : tab === "accounts" ? "帳戶總覽" : tab === "home" ? "首頁概覽" : tab === "reports" ? "收支報表" : tab === "settings" ? (current().name==='categories'?'分類管理':current().name==='tags'?'標籤管理':'設定') : "每日明細");
   const dark = effTheme() === "dark";
   const left = detail || current().name === "new" || historyOpen
     ? `<button class="ibtn round" data-a="${detail ? "ios-detail-back" : historyOpen ? "ios-history-back" : "ios-entry-back"}" aria-label="返回">${ic("chev-l")}</button>`
@@ -187,17 +206,22 @@ function paint() {
       : emptyState("目前沒有可記錄的支出選項", "需要已開放的 TWD 現金帳戶與支出分類。")}</section>`;
   } else if (detail) {
     const item=detail.item;
-    const accountArchived=!!item&&!!capabilities?.features.accounts_write&&(!app.catalog?.accounts.some(a=>a.account_key===item.account.account_key)||!!item.transfer&&!app.catalog?.accounts.some(a=>a.account_key===item.transfer!.counterpart.account_key));
+    const accountArchived=!!item&&!!capabilities?.features.accounts_write&&(item.transfer_accounts_archived??(!app.catalog?.accounts.some(a=>a.account_key===item.account.account_key)||!!item.transfer&&!app.catalog?.accounts.some(a=>a.account_key===item.transfer!.counterpart.account_key)));
     const mutable=!!item&&!item.linked_fee&&!accountArchived&&!!capabilities?.features.transaction_update;
-    if(editing&&item&&app.catalog){
+    if(editing&&item&&app.catalog&&!item.card_refund_of){
       $('#view')!.innerHTML=editForm(item,app.catalog,mutationMessage,mutationBusy,editDraft,!app.online);
       return;
     }
     $("#view")!.innerHTML = `<section class="card ios-detail" aria-label="${multi() ? '記錄詳情' : '支出詳情'}">${!app.online ? missingOffline()
-      : detail.state === "ready" && detail.item ? cashDetail(detail.item,mutable) : detail.state === "error" ? readFailure("暫時無法讀取這筆支出", "ios-detail-retry") : loading("正在讀取支出詳情…")}</section>${accountArchived?'<section class="card"><p>此紀錄包含已封存帳戶；請先到帳戶管理恢復帳戶，再修改、複製或刪除。</p><a class="btn" href="/finance/settings/accounts">管理帳戶</a></section>':''}${item&&mutable?`<section class="card"><div class="portal-actions"><button class="btn" data-a="portal-edit" ${mutationBusy||!app.online?'disabled':''}>修改</button>${capabilities?.features.templates_write&&!item.transfer?'<button class="btn" data-a="detail-template-save">存成常用範本</button>':''}<button class="btn" data-a="portal-copy" ${mutationBusy?'disabled':''}>複製成新的一筆</button><button class="btn" data-a="portal-delete" ${mutationBusy||!app.online?'disabled':''}>刪除</button></div>${deleteConfirm?`<p role="alert">確定刪除「${esc(item.merchant||'這筆紀錄')}」？${item.transfer?'兩個帳戶與手續費會整組刪除。':''}30 天內可從設定的最近刪除復原。</p><div class="portal-actions"><button class="btn p" data-a="portal-delete-confirm" ${mutationBusy?'disabled':''}>${mutationBusy?'處理中…':'確認刪除'}</button><button class="btn" data-a="portal-delete-cancel" ${mutationBusy?'disabled':''}>取消</button></div>`:''}<p role="status">${esc(mutationMessage)}</p></section>${changeList(changes,changesFailed)}`:''}`;
+      : detail.state === "ready" && detail.item ? cashDetail(detail.item,mutable) : detail.state === "error" ? readFailure("暫時無法讀取這筆支出", "ios-detail-retry") : loading("正在讀取支出詳情…")}</section>${accountArchived?'<section class="card"><p>此紀錄包含已封存帳戶；請先到帳戶管理恢復帳戶，再修改、複製或刪除。</p><a class="btn" href="/finance/settings/accounts">管理帳戶</a></section>':''}${item&&mutable?`<section class="card"><div class="portal-actions">${item.card_refund_of?'':`<button class="btn" data-a="portal-edit" ${mutationBusy||!app.online?'disabled':''}>修改</button>`}
+    ${item.type==='expense'&&item.account.group==='credit_card'&&capabilities?.features.card_statements?`<button class="btn" data-a="card-refund-start" ${mutationBusy||!app.online?'disabled':''}>登記退款</button>`:''}${capabilities?.features.templates_write&&!item.transfer&&!item.card_refund_of&&item.account.group!=='credit_card'?'<button class="btn" data-a="detail-template-save">存成常用範本</button>':''}${item.card_refund_of||item.transfer_accounts_archived!==undefined?'':`<button class="btn" data-a="portal-copy" ${mutationBusy?'disabled':''}>複製成新的一筆</button>`}<button class="btn" data-a="portal-delete" ${mutationBusy||!app.online?'disabled':''}>刪除</button></div>${deleteConfirm?`<p role="alert">確定刪除「${esc(item.merchant||'這筆紀錄')}」？${item.transfer?'兩個帳戶與手續費會整組刪除。':''}30 天內可從設定的最近刪除復原。</p><div class="portal-actions"><button class="btn p" data-a="portal-delete-confirm" ${mutationBusy?'disabled':''}>${mutationBusy?'處理中…':'確認刪除'}</button><button class="btn" data-a="portal-delete-cancel" ${mutationBusy?'disabled':''}>取消</button></div>`:''}<p role="status">${esc(mutationMessage)}</p></section>${changeList(changes,changesFailed)}`:''}`;
   } else {
     const tab=activeTab();
-    $("#view")!.innerHTML = historyOpen ? paintHistory() : current().name==='templates'&&capabilities?.features.templates_write ? templatePage(templatesData,app.catalog,templateDraft,templateMessage,templateBusy,templateUncertain,app.online)+(templateReturn?'<button class="btn" data-a="template-return">返回原記帳表單</button>':'') : capabilities?.features.accounts_write&&accountRoutes.includes(current().name) ? paintAccountRoute() : ['categories','tags'].includes(current().name) ? metadataPage(current().name as 'categories'|'tags',metadata,metadataDraft,portalMessage,metadataBusy,metadataUncertain,app.online) : current().name==='trash'&&expanded() ? trashPage(trashItems,portalMessage,mutationBusy) : tab==='home' ? homePage(pageReport,portalMessage||'正在讀取本月收支…')+paintQueue() : tab==='reports' ? reportPage(pageReport,reportFrom,reportTo,portalMessage,portalBusy) : tab==='settings' ? settingsPage(settingsInfo,app.catalog,store.get('fin-theme')||'system',portalMessage)+paintQueue() : tab === "accounts" ? paintAccounts() : paintDaily();
+    const screen=current().name;
+    if(screen==='planning'&&capabilities?.features.planning&&!historyOpen){$('#view')!.innerHTML=planningPanel.render(app.online);return;}
+    if(screen==='card-statements'&&capabilities?.features.card_statements){$("#view")!.innerHTML=cardPanel.render(app.online);return;}
+    if(screen==='exchange'&&capabilities?.features.fx_transfer){$("#view")!.innerHTML=fxPanel.render(app.online,app.catalog);return;}
+    $("#view")!.innerHTML = historyOpen ? paintHistory() : current().name==='templates'&&capabilities?.features.templates_write ? templatePage(templatesData,app.catalog,templateDraft,templateMessage,templateBusy,templateUncertain,app.online)+(templateReturn?'<button class="btn" data-a="template-return">返回原記帳表單</button>':'') : capabilities?.features.accounts_write&&accountRoutes.includes(current().name) ? paintAccountRoute() : ['categories','tags'].includes(current().name) ? metadataPage(current().name as 'categories'|'tags',metadata,metadataDraft,portalMessage,metadataBusy,metadataUncertain,app.online,!!capabilities?.features.category_structure) : current().name==='trash'&&expanded() ? trashPage(trashItems,portalMessage,mutationBusy||bulkRestore.confirming||!app.online)+(capabilities?.features.bulk_financial?bulkRestore.render(trashItems??[],null,portalBusy||mutationBusy||!app.online):'') : tab==='home' ? homePage(pageReport,portalMessage||'正在讀取本月收支…')+paintQueue() : tab==='reports' ? reportPage(pageReport,reportFrom,reportTo,portalMessage,portalBusy) : tab==='settings' ? settingsPage(settingsInfo,app.catalog,store.get('fin-theme')||'system',portalMessage)+(current().name==='settings'&&capabilities?.features.organization?organizationPanel.render(app.online):'')+(screen==='settings'&&capabilities?.features.planning?'<section class="card"><a class="btn" href="/finance/planning">預算、專案與目標</a></section>':'')+(screen==='settings'&&capabilities?.features.card_statements?'<section class="card portal-actions"><a class="btn" href="/finance/settings/card-statements">信用卡帳單與對帳</a><a class="btn" href="/finance/settings/exchange">跨幣別轉帳</a></section>':'')+paintQueue() : tab === "accounts" ? paintAccounts() : paintDaily();
   }
   if (focused && !focused.isConnected) {
     const match = $$<HTMLElement>("[data-a]").find(el => el.dataset.a === focused.dataset.a &&
@@ -233,7 +257,7 @@ ${advanced?searchFields(historyQuery,historyFacets):''}
     ? emptyState(multi() ? '此區間沒有可顯示的收支' : '此區間沒有可顯示的現金支出', historyQuery.mode==='report'?'此報表篩選結果沒有收入或支出。':'只查詢本版支援的台幣帳戶與類型，其他交易不在範圍內。') : '';
   const more = historyPage?.next_cursor ? `<button class="btn wide" data-a="ios-history-more" ${historyBusy || !app.online ? 'disabled' : ''}>${historyBusy ? '載入中…' : '載入更多歷史紀錄'}</button>` : '';
   const heading = multi() ? '歷史收支' : '歷史現金支出';
-  return `<section class="card ios-history" aria-label="${heading}"><h2 class="h2">${heading}</h2><p class="xs mu">依台北日期查詢，每次最多 366 天。${historyQuery.mode==='report'?'目前為報表唯讀範圍：按選定幣別查詢收入、支出、借款利息與舊分類，排除投資帳戶。':`僅含本版支援的台幣${multi()?'收支與轉帳':'現金支出'}。轉帳及繳卡費列出兩邊紀錄，收支合計不含轉帳本金。`}未提供餘額或完整帳本總額。</p>${filters}${advanced&&historyPage?.summary?searchSummary(historyPage.summary,historyRows.length,historyPage.coverage.complete):''}${advanced?`<button class="btn" data-a="search-export" ${historyBusy||!app.online||!historyPage?.coverage.complete?'disabled':''}>匯出篩選結果 CSV</button><p class="xs mu">CSV 涵蓋全部符合條件的紀錄，最多 5,000 筆。下載檔含帳務資料，請自行保管。</p>`:''}${status}${notice}${capabilities?.features.bulk_edit&&historyQuery.mode!=='report'?bulkEditor.render(historyRows,app.catalog,historyBusy||!app.online):''}${list}${more}</section>`;
+  return `<section class="card ios-history" aria-label="${heading}"><h2 class="h2">${heading}</h2><p class="xs mu">依台北日期查詢，每次最多 366 天。${historyQuery.mode==='report'?'目前為報表唯讀範圍：按選定幣別查詢收入、支出、借款利息與舊分類，排除投資帳戶。':`僅含本版支援的台幣${multi()?'收支與轉帳':'現金支出'}。轉帳及繳卡費列出兩邊紀錄，收支合計不含轉帳本金。`}未提供餘額或完整帳本總額。</p>${filters}${advanced&&historyPage?.summary?searchSummary(historyPage.summary,historyRows.length,historyPage.coverage.complete):''}${advanced?`<button class="btn" data-a="search-export" ${historyBusy||!app.online||!historyPage?.coverage.complete?'disabled':''}>匯出篩選結果 CSV</button><p class="xs mu">CSV 涵蓋全部符合條件的紀錄，最多 5,000 筆。下載檔含帳務資料，請自行保管。</p>`:''}${status}${notice}${capabilities?.features.bulk_edit&&historyQuery.mode!=='report'?bulkEditor.render(historyRows,app.catalog,historyBusy||!app.online,!!capabilities?.features.bulk_financial):''}${list}${more}</section>`;
 }
 
 async function readHistory(append = false) {
@@ -248,7 +272,7 @@ async function readHistory(append = false) {
     const data = await (capabilities?.features.advanced_search?api.portalSearch:api.history)({ ...historyQuery, ...(cursor ? { cursor } : {}) });
     if (owner !== generation || turn !== historyTurn || !canSend() || !historyOpen) return;
     if (data.coverage.scope !== (historyQuery.mode==='report'?'recorded-non-investment-income-expenses':capabilities?.history.scope) || !Array.isArray(data.rows) ||
-        !(historyQuery.mode==='report'?data.rows.every(t=>Number.isSafeInteger(t.id)&&['income','expense','loan_interest_payment'].includes(t.type)):data.rows.every(validRow)) || data.coverage.from !== historyQuery.from || data.coverage.to !== historyQuery.to ||
+        !(historyQuery.mode==='report'?data.rows.every(t=>Number.isSafeInteger(t.id)&&(['income','expense','loan_interest_payment'].includes(t.type)||!!t.card_refund_of)):data.rows.every(validRow)) || data.coverage.from !== historyQuery.from || data.coverage.to !== historyQuery.to ||
         data.coverage.account_key !== (historyQuery.account ?? null)) throw new Error('Unexpected history scope');
     if (append && historyPage && (capabilities?.features.advanced_search ? data.coverage.snapshot !== historyPage.coverage.snapshot : data.coverage.as_of !== historyPage.coverage.as_of || data.coverage.id_ceiling !== historyPage.coverage.id_ceiling)) throw new Error('Changed history snapshot');
     const seen = new Set(historyRows.map(t => t.id));
@@ -458,6 +482,9 @@ function refresh(check = true): Promise<void> | undefined {
 async function loadPortal(force=false) {
   if(!canSend()||!expanded()||detail||current().name==='new')return;
   const route=current().name;
+  if(route==='planning'&&capabilities?.features.planning&&!historyOpen)return planningPanel.load();
+  if(route==='card-statements'&&capabilities?.features.card_statements)return cardPanel.load();
+  if(route==='exchange'&&capabilities?.features.fx_transfer)return fxPanel.load();
   if(route==='templates'&&capabilities?.features.templates_write)return loadTemplates();
   if(capabilities?.features.accounts_write&&accountRoutes.includes(route))return loadAccounts();
   if(!['overview','reports','settings','trash','more','categories','tags'].includes(route))return;
@@ -467,7 +494,7 @@ async function loadPortal(force=false) {
   if(!force&&portalLoaded===key)return;
   const turn=++portalTurn,owner=generation;
   portalLoaded=key;portalBusy=true;portalMessage='';pageReport=null;
-  if(route==='trash')trashItems=null;
+  if(route==='trash'){bulkRestore.leave();trashItems=null;}
   paint();
   try {
     if(route==='overview'||route==='reports'){
@@ -499,10 +526,12 @@ async function mutateRecord(action:'update'|'delete'|'restore',id:number,body:un
   const owner=generation,model=detail;
   mutationBusy=true;mutationMessage='';portalMessage='';paint();
   try{
-    await api.portalMutate(id,action,body);
+    const result=await api.portalMutate(id,action,body);
     if(owner!==generation||!live())return;
     portalLoaded='';pageReport=null;lastConfirmed=null;historyPage=null;historyRows=[];
     if(action==='delete'){
+      const deleted=new Set(result.ids);
+      rows=rows?.filter(row=>!deleted.has(row.id))??null;
       detail=null;editing=false;deleteConfirm=false;editDraft={};historyOpen=false;
       syncNote='已刪除，可到設定的最近刪除復原。';
     }else if(action==='update'&&detail===model&&model){editing=false;editDraft={};await loadDetail(model);}
@@ -685,6 +714,14 @@ actions({
   "account-confirm"(){if(accountBusy||accountUncertain||!balancePreview||!previewInputs)return;accountRequest={path:(current().name==='opening'?'opening':'reconcile')+'/confirm',body:{...previewInputs,expected_preview:balancePreview.proof,idempotency_key:newIdempotencyKey()}};return sendAccount();},
   "metadata-new"(){if(metadataBusy||metadataUncertain)return;metadataDraft={id:(current().name==='categories'?'webcat:':'webtag:')+crypto.randomUUID(),name:'',kind:'expense',parent_key:''};metadataRequest=null;paint();},
   "metadata-edit"(el){if(metadataBusy||metadataUncertain)return;const kind=current().name as 'categories'|'tags',item=metadata?.[kind].find(x=>x.id===el.dataset.key);if(!item)return;metadataDraft={id:item.id,name:item.name,kind:item.kind??'expense',parent_key:item.parent_key??'',is_hidden:String(!!item.is_hidden),revision:item.revision};metadataRequest=null;paint();},
+  "metadata-structure"(el){
+    if(metadataBusy||metadataUncertain||!capabilities?.features.category_structure)return;
+    const item=metadata?.categories.find(x=>x.id===el.dataset.key);
+    if(!item)return;
+    metadataDraft={mode:'structure',id:item.id,kind:item.kind??'expense',revision:item.revision,
+      parent_key:item.parent_key??'',sort_order:String(item.sort_order)};
+    metadataRequest=null;paint();
+  },
   "metadata-cancel"(){if(metadataBusy||metadataUncertain)return;metadataDraft=null;metadataRequest=null;paint();},
   "metadata-retry"(){return sendMetadata();},
   "metadata-delete"(){if(!metadataDraft||metadataBusy||metadataUncertain)return;if(!window.confirm('刪除此標籤？仍被紀錄使用時會保留。'))return;metadataRequest={kind:'tags',action:'delete',body:{id:metadataDraft.id,expected_revision:metadataDraft.revision,idempotency_key:newIdempotencyKey()}};return sendMetadata();},
@@ -696,9 +733,36 @@ actions({
       acc:transfer?(out?t.account.account_key:transfer.counterpart.account_key):t.account.account_key,
       to:transfer?(out?transfer.counterpart.account_key:t.account.account_key):null,
       cat:transfer?transfer.fee_category_key??null:t.category?.sub?.category_key??t.category?.main.category_key??null,
-      fee:transfer?.fee?.amount??'',m:t.merchant??'',note:t.note??'',tags:t.tags.map(x=>x.tag_id)};
+      fee:transfer?.fee?.amount??'',m:t.merchant??'',note:t.note??'',tags:t.tags.map(x=>x.tag_id),proj:t.type==='expense'&&app.catalog?.projects_active.some(p=>p.project_id===t.project?.project_id)?t.project!.project_id:''};
     detail=null;historyOpen=false;navigate('/new');void openEntry({copy:true,prefill,target:'page'});
   },
+  "planning-load"(){return planningPanel.load();},
+  "planning-tab"(el){planningPanel.selectTab(el.dataset.key??'');},
+  "planning-retry"(){return planningPanel.retry();},
+  "planning-cancel"(){planningPanel.cancel();},
+  "planning-open"(el){planningPanel.open(el.dataset.action as PlanAction,el.dataset.id,el.dataset.category,el.dataset.currency);},
+  "planning-project-search"(el){
+    if(!canSend()||!el.dataset.id||!el.dataset.start||!el.dataset.end)return;
+    const to=[el.dataset.end,today()].sort()[0];
+    const from=[el.dataset.start,addDays(to,-365)].sort()[1];
+    if(from>to)return;
+    historyOpen=true;historyQuery={from,to,project:el.dataset.id,type:'expense',limit:25};
+    window.scrollTo(0,0);return readHistory();
+  },
+  "card-load"(){return cardPanel.load();},
+  "card-retry"(){return cardPanel.retry();},
+  "card-close-refund"(){return cardPanel.closeRefund();},
+  "card-refund-start"(){
+    const item=detail?.item;
+    if(item&&canSend()&&cardPanel.refundFor(item))navigate('/settings/card-statements');
+  },
+  "card-action"(el){return cardPanel.action(el.dataset.key as CardAction,el.dataset.id?{line:Number(el.dataset.id)}:{});},
+  "fx-load"(){return fxPanel.load();},
+  "fx-retry"(){return fxPanel.retry();},
+  "fx-confirm"(){return fxPanel.confirm();},
+  "fx-cancel"(){return fxPanel.cancelQuote();},
+  "organization-open"(){return organizationPanel.show();},
+  "organization-retry"(){return organizationPanel.send();},
   "portal-retry"(){return loadPortal(true);},
   "portal-period"(el){
     if(portalBusy)return;
@@ -734,9 +798,11 @@ actions({
       ...(el.dataset.category?{category:el.dataset.category}:{}),...(el.dataset.merchant?{merchant:el.dataset.merchant}:{}),...(el.dataset.type?{type:el.dataset.type}:{})};
     window.scrollTo(0,0);void readHistory();
   },
-  "bulk-edit-toggle"(){bulkEditor.toggle();},
-  "bulk-edit-confirm"(){return bulkEditor.confirm();},
-  "bulk-edit-retry"(){return bulkEditor.send();},
+  "bulk-edit-toggle"(){activeBulk().toggle();},
+  "bulk-edit-select"(el){const form=el.closest('form');if(form)activeBulk().selectLoaded(form,true);},
+  "bulk-edit-clear"(el){const form=el.closest('form');if(form)activeBulk().selectLoaded(form,false);},
+  "bulk-edit-confirm"(){return activeBulk().confirm();},
+  "bulk-edit-retry"(){return activeBulk().send();},
   async "search-export"(){
     if(!canSend()||historyBusy||!historyPage?.coverage.snapshot||!historyPage.coverage.complete)return;
     const form=document.querySelector<HTMLFormElement>('#ios-history-search');
@@ -833,12 +899,12 @@ startRouter(() => {
   templateTurn++;if(!templateRequest&&!templateUncertain)templateBusy=false;
   if(!templateBusy&&!templateUncertain&&current().name!=='templates')templateDraft=null;
   if(!['templates','new'].includes(current().name))templateReturn=null;
-  accountTools.leave();accountCleanup.leave();accountTurn++;accountsData=null;accountMessage='';
+  accountTools.leave();accountCleanup.leave();organizationPanel.leave();accountTurn++;accountsData=null;accountMessage='';
   if(!accountBusy&&!accountUncertain){accountDraft=null;balanceDraft=null;balancePreview=null;previewInputs=null;accountRequest=null;}
   if(!metadataBusy&&!metadataUncertain){metadataDraft=null;metadataRequest=null;}
   portalTurn++;portalBusy=false;portalLoaded="";pageReport=null;portalMessage="";editing=false;deleteConfirm=false;editDraft={};changes=null;mutationMessage="";
   detail = null;
-  bulkEditor.leave(); historyOpen = false; historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
+  bulkEditor.leave(); bulkRestore.leave(); historyOpen = false; historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
   if (current().name !== "new") { setPrivateEntry(null); entryAccount = null; }
   paint(); window.scrollTo(0, 0);
   void loadPortal();
@@ -863,7 +929,7 @@ document.addEventListener("keydown", e => {
 matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", paint);
 function keepEditDraft(e:Event){
   const target=e.target as HTMLInputElement;
-  accountTools.input(target);accountCleanup.input(target);bulkEditor.input(target);
+  accountTools.input(target);accountCleanup.input(target);organizationPanel.input(target);cardPanel.input(target);fxPanel.input(target);planningPanel.input(target);activeBulk().input(target);
   if(target.form?.id==='portal-template-form'&&templateDraft&&!templateBusy&&!templateUncertain){templateDraft.name=String(new FormData(target.form).get('name')??'');templateDraft.template=templateInputs(target.form);if(target.name==='type'){templateDraft.template.category_key='';paint();}}
   if(target.form?.id==='portal-account-form'&&accountDraft&&!accountBusy&&!accountUncertain&&target.name){
     accountDraft[target.name]=target.type==='checkbox'?String(target.checked):target.value;
@@ -888,9 +954,17 @@ function keepEditDraft(e:Event){
 }
 document.addEventListener('input',keepEditDraft);
 document.addEventListener('change',keepEditDraft);
+document.addEventListener('toggle',event=>{
+  if(event.target instanceof HTMLDetailsElement)planningPanel.toggle(event.target);
+},true);
 document.addEventListener("submit", async (e) => {
   const form = e.target as HTMLFormElement;
-  if(form.id==='bulk-edit-form'){e.preventDefault();await bulkEditor.preview();return;}
+  if(form.id.startsWith('plan-')){e.preventDefault();await planningPanel.submit(form);return;}
+  if(form.id.startsWith('card-')){e.preventDefault();await cardPanel.submit(form);return;}
+  if(form.id.startsWith('fx-')){e.preventDefault();await fxPanel.submit(form);return;}
+  if(form.id==='organization-preview'){e.preventDefault();await organizationPanel.preview();return;}
+  if(form.id==='organization-confirm'){e.preventDefault();await organizationPanel.confirm();return;}
+  if(form.id==='bulk-edit-form'){e.preventDefault();await activeBulk().preview();return;}
   if(form.id==='account-cleanup-form'){e.preventDefault();await accountCleanup.preview();return;}
   if(form.id==='account-cleanup-confirm-form'){e.preventDefault();await accountCleanup.confirm();return;}
   if(['account-tools-series','account-tools-batch','account-tools-impact'].includes(form.id)){e.preventDefault();await accountTools.read(form.id==='account-tools-series'?'series':form.id==='account-tools-batch'?'batch':'impact');return;}
@@ -906,6 +980,11 @@ document.addEventListener("submit", async (e) => {
   if(form.id==='portal-metadata-form'){
     e.preventDefault();if(!metadataDraft||!canSend()||metadataBusy||metadataUncertain)return;
     const kind=current().name as 'categories'|'tags',d=metadataDraft,edit=!!d.revision;
+    if(d.mode==='structure'){
+      metadataRequest={kind:'categories',action:'structure',body:{id:d.id,parent_key:d.parent_key||null,
+        sort_order:Number(d.sort_order),expected_revision:d.revision,idempotency_key:newIdempotencyKey()}};
+      await sendMetadata();return;
+    }
     const body:Record<string,unknown>={idempotency_key:newIdempotencyKey(),id:d.id,name:d.name};
     if(edit)body.expected_revision=d.revision;
     if(kind==='categories'){if(edit)body.is_hidden=d.is_hidden==='true';else{body.kind=d.kind;body.parent_key=d.parent_key||null;}}
@@ -923,7 +1002,10 @@ document.addEventListener("submit", async (e) => {
     editDraft.tags_json=JSON.stringify(formData.getAll('tag_ids'));
     const {tags_json,tag_ids,...fields}=editDraft;void tags_json;void tag_ids;
     const patch:Record<string,unknown>={...fields,occurred_at:editDraft.occurred_at+(editDraft.occurred_at.length===16?':00':'')+'+08:00'};
-    if(!detail.item.transfer)patch.tag_ids=new FormData(form).getAll('tag_ids');
+    if(!detail.item.transfer){
+      patch.tag_ids=formData.getAll('tag_ids');
+      if(formData.has('project_id'))patch.project_id=fields.project_id||null;
+    }
     await mutateRecord('update',detail.id,{expected_version:detail.item.version,patch});return;
   }
   if (form.id === 'ios-history-search') {
@@ -950,7 +1032,7 @@ document.addEventListener("submit", async (e) => {
 });
 window.addEventListener("offline", () => {
   app.online = false;privateEntryNetwork(); readTurn++; rows = null; lastConfirmed = null;
-  accountTools.offline();accountCleanup.offline();bulkEditor.leave();accountsData=null;accountTurn++;balancePreview=null;previewInputs=null;accountMessage='目前離線，連線後才能讀取帳戶或確認操作。';
+  accountTools.offline();accountCleanup.offline();organizationPanel.leave();bulkEditor.leave();bulkRestore.leave();accountsData=null;accountTurn++;balancePreview=null;previewInputs=null;accountMessage='目前離線，連線後才能讀取帳戶或確認操作。';
   pageReport=null;settingsInfo=null;trashItems=null;changes=null;portalTurn++;portalBusy=false;portalLoaded="";portalMessage="目前離線，連線後才能讀取帳本及操作修改。";
   historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
   if (detail) detail = { id: detail.id, scrollY: detail.scrollY, state: "error" };

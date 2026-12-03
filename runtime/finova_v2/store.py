@@ -1,6 +1,7 @@
 """Exact-schema v2 Store using the original inode/WAL opener and owner gate."""
 from contextlib import closing
 from datetime import datetime
+import re
 import sqlite3
 import uuid
 
@@ -40,7 +41,7 @@ class Store(V1Store):
             with self.reading() as c:
                 from finova_bridge.legacy_expense import _replay
                 kind,expense=parsed
-                committed=_replay(c,expense,expense.key.removeprefix('finova:'),kind,getattr(parsed,'tags',()))
+                committed=_replay(c,expense,expense.key.removeprefix('finova:'),kind,getattr(parsed,'tags',()),getattr(parsed,'project',None))
                 if committed is None or committed.ids!=result.ids: raise ValueError('unproved commit')
                 row=c.execute('SELECT * FROM transactions WHERE id=?',(result.ids[0],)).fetchone()
                 item=view(row,(c,load_metadata(c)))
@@ -49,7 +50,7 @@ class Store(V1Store):
         return {'status':result.status,'transaction':item}
 
     def mutate(self,matched,payload,check_enabled,authorized):
-        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit'):
+        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit','organization','cards','fx','planning'):
             return self.operation(matched,payload,check_enabled,authorized)
         from finova_bridge.lifecycle import mutate
         action,tx_id=matched[1:]
@@ -73,12 +74,34 @@ class Store(V1Store):
             with closing(self._open(write=True)) as c:
                 self._verify_schema(c)
                 now=datetime.now(TAIPEI);request_id=str(uuid.uuid4())
+                if matched[1]=='planning':
+                    from finova_bridge.planning import mutate
+                    with authorized():
+                        return mutate(c,matched[2],payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
+                if matched[1]=='cards':
+                    from finova_bridge import card_book,card_statements
+                    origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}
+                    with authorized():
+                        check_enabled()
+                        if matched[2]=='preview':
+                            with self.reading() as r:result=card_statements.preview(r,payload,now)
+                            check_enabled();return result
+                        if matched[2]=='refund':return card_book.refund(c,payload,now=now,origin=origin,check_enabled=check_enabled)
+                        return card_statements.change(c,matched[2],payload,now=now,origin=origin,check_enabled=check_enabled)
+                if matched[1]=='organization':
+                    from finova_bridge.organization import prepare,mutate
+                    with authorized():
+                        check_enabled()
+                        if matched[2]=='preview':
+                            with self.reading() as r:result,_=prepare(r,payload,now)
+                            check_enabled();return result
+                        return mutate(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='bulk-edit':
                     from finova_bridge.bulk_edit import prepare,mutate
                     with authorized():
                         check_enabled()
                         if matched[2]=='preview':
-                            with self.reading() as r:result,_=prepare(r,payload)
+                            with self.reading() as r:result,*_=prepare(r,payload,now=now)
                             check_enabled();return result
                         return mutate(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='account-cleanup':
@@ -115,8 +138,26 @@ class Store(V1Store):
                                 result=preview(r,kind,payload,now=now)
                             check_enabled();return result
                         return accounts(c,action if kind=='accounts' else kind,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
-                if matched[1]=='transfer':
-                    result=transfer(c,payload,now=now,request_id=request_id,check_enabled=check_enabled,authorized=authorized)
+                if matched[1] in ('transfer','fx'):
+                    proof=None
+                    if matched[1]=='fx':
+                        from finova_bridge.web_transfer import parse,prepare
+                        if matched[2]=='account':
+                            from finova_bridge.fx import create_account
+                            with authorized():
+                                return create_account(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
+                        if matched[2]=='preview':
+                            with authorized(),self.reading() as r:
+                                check_enabled()
+                                _,quote=prepare(r,parse(payload))
+                                if quote['currency_out']==quote['currency_in']:
+                                    raise ApiError('VALIDATION_ERROR','請選擇不同幣別的兩個帳戶')
+                                check_enabled();return quote
+                        if (type(payload) is not dict or set(payload)!={'transfer','expected_preview'}
+                                or not isinstance(payload['expected_preview'],str) or not re.fullmatch('[a-f0-9]{64}',payload['expected_preview'])):
+                            raise ApiError('VALIDATION_ERROR','請先預覽跨幣別轉帳')
+                        proof,payload=payload['expected_preview'],payload['transfer']
+                    result=transfer(c,payload,now=now,request_id=request_id,check_enabled=check_enabled,authorized=authorized,proof=proof)
                     # Read proof of all committed legs; uncertain ACK keeps the key.
                     with self.reading() as r:
                         items=[view(r.execute('SELECT * FROM transactions WHERE id=?',(i,)).fetchone(),(r,load_metadata(r))) for i in result.ids[:2]]
@@ -124,6 +165,10 @@ class Store(V1Store):
                 kind,action=matched[2:]
                 with authorized():
                     check_enabled()
-                    return metadata(c,kind,action,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
+                    origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}
+                    if kind=='categories' and action=='structure':
+                        from finova_bridge.category_structure import change
+                        return change(c,payload,now=now,origin=origin,check_enabled=check_enabled)
+                    return metadata(c,kind,action,payload,now=now,origin=origin,check_enabled=check_enabled)
         except WriteError as error:
             raise ApiError(error.api_code,error.message,details=error.details) from None

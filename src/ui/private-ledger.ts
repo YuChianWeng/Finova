@@ -9,16 +9,16 @@ import { href } from "../router";
 import { catColor, catIconName, emptyState, SOURCE_TEXT } from "./components";
 
 export const RECENT_LIMIT = 25;
-export type Tab = "accounts" | "daily" | "home" | "reports" | "settings";
+export type Tab = "accounts" | "daily" | "home" | "reports" | "settings" | "planning";
 const lockedNav = (label: string, icon: string, css = "") => `<span class="ios-nav-off ${css}" role="link" aria-disabled="true" aria-label="${label} · 未開放" title="${label} · 未開放">${ic(icon)}<span aria-hidden="true">${label}<br>未開放</span></span>`;
 const navLink = (path: string, label: string, icon: string, css: string, active: boolean) =>
   `<a class="${css}" href="${href(path)}" aria-label="${label}" ${active ? 'aria-current="page"' : ""} data-tip="${label}">${ic(icon)}<span aria-hidden="true">${label}</span></a>`;
 const add = (cls: string, enabled: boolean) => `<button type="button" class="${cls}" aria-label="新增記錄" title="${enabled ? "新增記錄" : "尚無可用的支出表單"}" data-tip="新增記錄" data-a="ios-add" ${enabled ? "" : "disabled"}>${ic("plus")}</button>`;
-export function privateNav(tab: Tab, enabled: boolean, expanded = false) {
+export function privateNav(tab: Tab, enabled: boolean, expanded = false, planning = false) {
   const accounts = (css: string) => navLink("/accounts", "帳戶總覽", "wallet", css, tab === "accounts");
   const daily = (css: string, icon: string) => navLink(expanded ? "/transactions" : "", "每日明細", icon, css, tab === "daily");
   if (expanded) return {
-    rail: navLink('', '概覽', 'home', 'rbtn ios-rbtn-live', tab==='home') + accounts('rbtn ios-rbtn-live') + daily('rbtn ios-rbtn-live','list') + navLink('/reports','報表','chart','rbtn ios-rbtn-live',tab==='reports') + lockedNav('預算','target','rbtn') + navLink('/reconcile','對帳','scale','rbtn ios-rbtn-live',false) + navLink('/settings','設定','gear','rbtn ios-rbtn-live',tab==='settings'),
+    rail: navLink('', '概覽', 'home', 'rbtn ios-rbtn-live', tab==='home') + accounts('rbtn ios-rbtn-live') + daily('rbtn ios-rbtn-live','list') + navLink('/reports','報表','chart','rbtn ios-rbtn-live',tab==='reports') + (planning?navLink('/planning','預算與目標','target','rbtn ios-rbtn-live',tab==='planning'):lockedNav('預算','target','rbtn')) + navLink('/reconcile','對帳','scale','rbtn ios-rbtn-live',false) + navLink('/settings','設定','gear','rbtn ios-rbtn-live',tab==='settings'),
     foot: add('rbtn add',enabled),
     bottom: accounts('ios-tab-link') + daily('ios-tab-link','cal') + add('fab',enabled) + navLink('/reports','報表','chart','ios-tab-link',tab==='reports') + navLink('/settings','設定','gear','ios-tab-link',tab==='settings'),
   };
@@ -32,9 +32,11 @@ export function privateNav(tab: Tab, enabled: boolean, expanded = false) {
 export const recentScope = `僅顯示最近最多 ${RECENT_LIMIT} 筆可讀的已入帳 TWD 現金支出，非完整帳本。`;
 export const isCashExpense = (t: Transaction) => Number.isSafeInteger(t.id) && t.id > 0 && t.type === "expense" && t.direction === "out" && t.account.group === "cash" && t.amount.currency === "TWD" && !t.is_pending_sync;
 export const isPortalTransaction = (t: Transaction) => Number.isSafeInteger(t.id) && t.id > 0 &&
-  ((t.type==='expense'&&t.direction==='out'||t.type==='income'&&t.direction==='in')&&['cash','bank','stored_value'].includes(t.account.group) ||
-   ['transfer','credit_card_payment'].includes(t.type)&&!!t.transfer&&['cash','bank','stored_value','credit_card'].includes(t.account.group)) &&
-  t.amount.currency==='TWD' && !t.is_pending_sync;
+  (t.amount.currency==='TWD'&&t.type==='expense'&&t.direction==='out'&&['cash','bank','stored_value','credit_card'].includes(t.account.group) ||
+   t.amount.currency==='TWD'&&t.type==='income'&&t.direction==='in'&&['cash','bank','stored_value'].includes(t.account.group) ||
+   t.type==='adjustment'&&!!t.card_refund_of&&t.account.group==='credit_card' ||
+   t.type==='expense'&&!!t.linked_fee ||
+   ['transfer','credit_card_payment'].includes(t.type)&&!!t.transfer&&['cash','bank','stored_value','credit_card'].includes(t.account.group)) && !t.is_pending_sync;
 export function groupDates(rows: readonly Transaction[]) {
   const byDate = new Map<string, Transaction[]>();
   for (const row of rows) {
@@ -84,7 +86,7 @@ export function calendar(rows: readonly Transaction[], selected: string | null, 
   </aside>`;
 }
 
-const nameOf = (t: Transaction) => t.transfer ? `${t.type==='credit_card_payment'?'繳卡費':'轉帳'} · ${t.transfer.leg==='out'?'轉至':'來自'}${t.transfer.counterpart.account_name}` : t.merchant || t.category?.sub?.name || t.category?.main?.name || "現金支出";
+const nameOf = (t: Transaction) => t.transfer ? `${t.type==='credit_card_payment'?'繳卡費':'轉帳'} · ${t.transfer.leg==='out'?'轉至':'來自'}${t.transfer.counterpart.account_name}` : t.card_refund_of ? '信用卡退款 · '+(t.merchant||'#'+t.card_refund_of) : t.merchant || t.category?.sub?.name || t.category?.main?.name || "現金支出";
 const categoryOf = (t: Transaction) => [t.category?.main.name, t.category?.sub?.name].filter(Boolean).join(" › ");
 const outflow = (t: Transaction) => (t.direction === 'in' ? '+' : MINUS) + esc(fmt(t.amount.amount, t.amount.currency));
 export function cashRow(t: Transaction) {
@@ -113,10 +115,12 @@ export function cashDetail(t: Transaction, mutable = false) {
   const date = splitDT(t.occurred_at);
   const fields = [["日期與時間（台北）", `${date.date} ${date.time}`], ["帳戶", t.account.name], ["分類", categoryOf(t)], ["來源", SOURCE_TEXT[t.source] ?? "其他"]];
   if(t.tags.length)fields.push(['標籤',t.tags.map(x=>'#'+x.name).join(' ')]);
-  if(t.transfer){fields.push([t.transfer.leg==='out'?'轉入帳戶':'轉出帳戶',t.transfer.counterpart.account_name]);if(t.transfer.fee)fields.push(['另計手續費',fmt(t.transfer.fee.amount,t.transfer.fee.currency)]);}
+  if(t.transfer){const counter=t.transfer.counterpart;fields.push([t.transfer.leg==='out'?'轉入帳戶':'轉出帳戶',counter.account_name]);fields.push(['對手帳戶金額',fmt(counter.amount.amount,counter.amount.currency)]);if(t.transfer.fee)fields.push(['另計手續費',fmt(t.transfer.fee.amount,t.transfer.fee.currency)]);}
+  if(t.card_refund_of)fields.push(['原刷卡紀錄','#'+t.card_refund_of]);
+  if(t.project)fields.push(['專案',t.project.name]);
   if(t.linked_fee)fields.push(['操作方式','這是轉帳手續費，請從原轉帳整組修改或刪除']);
   if (t.note) fields.push(["備註", t.note]);
-  const kind = t.transfer ? (t.type==='credit_card_payment'?'繳卡費':'轉帳') : t.type === 'income' ? '收入' : t.account.group === 'bank' ? '銀行支出' : t.account.group === 'stored_value' ? '儲值帳戶支出' : '現金支出';
+  const kind = t.transfer ? (t.type==='credit_card_payment'?'繳卡費':'轉帳') : t.type === 'income' ? '收入' : t.account.group === 'credit_card' ? (t.card_refund_of?'信用卡退款':'信用卡刷卡') : t.account.group === 'bank' ? '銀行支出' : t.account.group === 'stored_value' ? '儲值帳戶支出' : '現金支出';
   return `<div class="ios-detail-hero"><span class="eyebrow">已入帳 · ${kind}</span><h2>${esc(nameOf(t))}</h2><div class="amt ${t.direction === 'in' ? 'in' : 'out'}">${outflow(t)}</div></div>
     <dl class="ios-detail-facts">${fields.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
     <p class="xs mu">${mutable ? "修改或刪除需連線，並核對紀錄版本。" : "此頁可查閱，未開放編輯或刪除。"}</p>`;

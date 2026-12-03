@@ -55,6 +55,8 @@ def main():
     p.add_argument('--chromium-path',type=Path,help='explicit installed Chromium directory; recorded in result')
     p.add_argument('--red', action='store_true', help='apply the same UI acceptance to the minimal predecessor')
     p.add_argument('--history-only', action='store_true', help='run the new bounded-history acceptance only')
+    p.add_argument('--planning-only',action='store_true',help='run only planning and recurring acceptance')
+    p.add_argument('--card-fx-only',action='store_true',help='run only card and cross-currency acceptance')
     p.add_argument('--cleanup-only',action='store_true',help='run only reversible account cleanup acceptance')
     p.add_argument('--account-tools-only',action='store_true',help='run only account tools acceptance')
     p.add_argument('--efficiency-only',action='store_true',help='run only suggestions and templates')
@@ -132,8 +134,8 @@ def main():
             assert not a.red and screens.parent == work / ".finova-integration" and not screens.exists()
             screens.mkdir(mode=0o700)
             mount(screens,'/fixture/screens',writable=True)
-        args += [old.IMAGE, str(Path('/fixture/python/bin/python3.14')), '-B','/fixture/portal/portal_fixture.py',a.engine,'red' if a.red else 'cleanup' if a.cleanup_only else 'account-tools' if a.account_tools_only else 'efficiency' if a.efficiency_only else 'search' if a.search_only else 'accounts' if a.accounts_only else 'daily' if a.daily_only else 'operator' if a.operator_only else 'history' if a.history_only else 'full']
-        done = subprocess.run(args,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=340)
+        args += [old.IMAGE, str(Path('/fixture/python/bin/python3.14')), '-B','/fixture/portal/portal_fixture.py',a.engine,'red' if a.red else 'planning' if a.planning_only else 'card-fx' if a.card_fx_only else 'cleanup' if a.cleanup_only else 'account-tools' if a.account_tools_only else 'efficiency' if a.efficiency_only else 'search' if a.search_only else 'accounts' if a.accounts_only else 'daily' if a.daily_only else 'operator' if a.operator_only else 'history' if a.history_only else 'full']
+        done = subprocess.run(args,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=430)
         if done.returncode or done.stderr:
             for line in done.stderr.splitlines():
                 if re.fullmatch(r'(?:FIXTURE_FAIL|PORTAL_FAIL) [A-Za-z0-9_. :/\-]+',line):

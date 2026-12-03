@@ -21,7 +21,7 @@ from ledger_api.serialize import serialize_transaction
 SECRET=secrets.token_bytes(32)
 MAX_ROWS=20000
 MAX_EXPORT=5000
-KEYS={'from','to','account','category','tag','type','q','min','max','sort','mode','currency','merchant','limit','cursor','snapshot'}
+KEYS={'from','to','account','category','tag','type','q','min','max','sort','mode','currency','merchant','project','limit','cursor','snapshot'}
 
 def fail(message='請檢查查詢條件；期間最多 366 天'):
     raise ApiError('VALIDATION_ERROR',message)
@@ -59,7 +59,7 @@ def query_values(query,export,now):
         if not re.fullmatch(r'[1-9][0-9]{0,2}',limit) or int(limit)>100:raise ValueError()
         if export and ('cursor' in values or 'snapshot' not in values):raise ValueError()
         if not export and 'snapshot' in values:raise ValueError()
-        if any(len(values.get(k,''))>200 for k in ('account','category','tag','q','merchant')):raise ValueError()
+        if any(len(values.get(k,''))>200 for k in ('account','category','tag','q','merchant','project')):raise ValueError()
         return values,int(limit)
     except (ValueError,TypeError,KeyError):fail()
 
@@ -72,16 +72,20 @@ def safe_cell(value):
 
 def search(c,query,*,export=False,now=None):
     from .projection import read_choices,view,SCOPE
+    from finova_bridge.card_book import refund_of
     now=now or datetime.now(TAIPEI)
     v,limit=query_values(query,export,now)
     mode=v.get('mode','owner');currency=v.get('currency','TWD')
     service=LedgerService(c,now=now);meta=service.meta
     accounts,categories=read_choices(c)
     tags=[dict(r) for r in c.execute('SELECT tag_id,name FROM tags ORDER BY name,tag_id')]
+    projects=dict(c.execute('SELECT project_id,name FROM projects ORDER BY name,project_id'))
+    if 'project' in v and v['project'] not in projects:fail('找不到此專案')
     from finova_bridge.account_state import deleted_keys
     hidden=deleted_keys(c)
     eligible_accounts=accounts if mode=='owner' else {k:a for k,a in meta.accounts.items() if a.bucket!='investment' and k not in hidden}
-    if currency not in {str(r['code']) for r in meta.currencies} or mode=='owner' and currency!='TWD':fail('請選擇此查詢支援的幣別')
+    supported_currencies=[str(r['code']) for r in meta.currencies if mode=='report' or r['code']=='TWD' or any(meta.accounts[key].currency==r['code'] for key in accounts)]
+    if currency not in supported_currencies:fail('請選擇此查詢支援的幣別')
     if 'account' in v and v['account'] not in eligible_accounts:fail('帳戶不在此查詢範圍')
     if 'category' in v and v['category'] not in meta.categories and v['category']!='__unclassified__':fail('分類不存在')
     if 'tag' in v and v['tag'] not in {r['tag_id'] for r in tags}:fail('標籤不存在')
@@ -102,10 +106,14 @@ def search(c,query,*,export=False,now=None):
     if len(raw)>MAX_ROWS:fail('查詢範圍超過 20,000 筆，請縮短日期區間')
     result=[];excluded=0;income=expense=0
     for row in raw:
-        if row['transaction_type'] not in types or row['account_key'] not in eligible_accounts:continue
+        refund=refund_of(c,row)
+        kind='expense' if refund is not None else row['transaction_type']
+        if kind not in types or row['account_key'] not in eligible_accounts:continue
+        if mode=='owner' and row['currency']!='TWD' and kind not in ('transfer','credit_card_payment') and not row['fee_of_transaction_id']:continue
         if mode=='owner' and row['category_key'] not in categories and not (row['category_key'] is None and row['transfer_group_id'] and row['transaction_type'] in ('transfer','credit_card_payment')):continue
         if v.get('account') and row['account_key']!=v['account']:continue
-        if v.get('type') and row['transaction_type']!=v['type'] and not (mode=='report' and v['type']=='expense' and row['transaction_type']=='loan_interest_payment'):continue
+        if v.get('project') and row['project_id']!=v['project']:continue
+        if v.get('type') and kind!=v['type'] and not (mode=='report' and v['type']=='expense' and kind=='loan_interest_payment'):continue
         main=meta.main_key(row['category_key']) if row['category_key'] in meta.categories else None
         if v.get('category') and not (main is None if v['category']=='__unclassified__' else row['category_key']==v['category'] or main==v['category']):continue
         rowtags=[dict(r) for r in c.execute('SELECT t.tag_id,t.name FROM tags t JOIN transaction_tags x ON x.tag_id=t.tag_id WHERE x.transaction_id=? ORDER BY t.tag_id',(row['id'],))]
@@ -115,11 +123,11 @@ def search(c,query,*,export=False,now=None):
         amount=exact_minor(row['amount_minor'],row['amount'],exponent)
         if amount is None or amount<=0:fail('結果中有無法精確計算的金額，請先核對帳本')
         if low is not None and amount<low or high is not None and amount>high:continue
-        try:item=view(row,(c,meta)) if mode=='owner' else serialize_transaction(row,meta,tags=rowtags)
+        try:item=view(row,(c,meta)) if mode=='owner' or refund is not None else serialize_transaction(dict(row,project_name=projects.get(row['project_id'])),meta,tags=rowtags)
         except (ValueError,TypeError,OverflowError):excluded+=1;continue
         result.append((item,amount))
-        if row['transaction_type']=='income':income+=amount
-        if row['transaction_type'] in ('expense','loan_interest_payment'):expense+=amount
+        if kind=='income':income+=amount
+        if kind in ('expense','loan_interest_payment'):expense+=-amount if refund is not None else amount
     # The serialized instant is normalized by the shared ledger reader.
     sort=v.get('sort','newest')
     result.sort(key=lambda p:(p[1] if sort.startswith('amount') else p[0]['occurred_at'],p[0]['id']),reverse=sort in ('newest','amount_desc'))
@@ -127,7 +135,8 @@ def search(c,query,*,export=False,now=None):
     filters={k:val for k,val in v.items() if k not in ('cursor','snapshot','limit')}
     facets={'accounts':[{'key':k,'name':meta.accounts[k].name} for k in eligible_accounts],
             'categories':[{'key':k,'name':info.name,'parent':info.parent_key} for k,info in meta.categories.items()],
-            'tags':tags,'currencies':[str(r['code']) for r in meta.currencies]}
+            'tags':tags,'currencies':supported_currencies,
+            'projects':[{'key':key,'name':label} for key,label in projects.items()]}
     summary={'count':len(rows),'income':format_minor(income,exponent),'expense':format_minor(expense,exponent),'net':format_minor(income-expense,exponent),'currency':currency,'decimals':exponent}
     snapshot=digest({'rows':rows,'filters':filters,'summary':summary,'facets':facets,'excluded':excluded})
     coverage={'scope':SCOPE if mode=='owner' else 'recorded-non-investment-income-expenses','from':v['from'],'to':v['to'],'account_key':v.get('account'),'snapshot':snapshot,'excluded_invalid':excluded,'complete':excluded==0,'as_of':now.isoformat()}

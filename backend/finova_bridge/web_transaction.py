@@ -17,6 +17,7 @@ class Draft:
     kind: str
     expense: object
     tags: tuple
+    project: str | None = None
 
     def __iter__(self): return iter((self.kind,self.expense))
 
@@ -30,22 +31,27 @@ def parse(payload):
     if type(tags) is not list or len(tags)>10 or any(not isinstance(t,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}',t) for t in tags) or len(set(tags))!=len(tags):
         raise ApiError('VALIDATION_ERROR','最多選擇 10 個不同標籤')
     body['tag_ids']=[]
+    project=body.get('project_id')
+    if project is not None and (kind!='expense' or not isinstance(project,str) or not legacy.FIELD.fullmatch(project)):
+        raise ApiError('VALIDATION_ERROR','支出須使用有效的專案識別碼')
+    body['project_id']=None
     body['type']='expense'
     if kind=='income' and not body.get('merchant'):
         body['merchant']='未命名收入'
-    return Draft(kind,legacy.expense_from(body),tuple(sorted(tags)))
+    return Draft(kind,legacy.expense_from(body),tuple(sorted(tags)),project)
 
 
-def choices(connection,*,readable=False,cards=False):
+def choices(connection,*,readable=False,cards=False,foreign=False):
     accounts={}
     for key,name in connection.execute("""SELECT a.account_key,a.display_name FROM accounts a
-        WHERE (:readable=1 OR a.is_active=1) AND a.currency='TWD' AND a.bucket='living' AND (a.is_debt=0 OR (:cards=1 AND a.account_group='credit_card' AND a.is_debt=1))
+        WHERE (:readable=1 OR a.is_active=1) AND (a.currency='TWD' OR (:foreign=1 AND a.account_group<>'credit_card'))
+          AND a.bucket='living' AND (a.is_debt=0 OR (:cards=1 AND a.account_group='credit_card' AND a.is_debt=1))
           AND (a.account_group IN ('cash','bank','stored_value') OR (:cards=1 AND a.account_group='credit_card'))
           AND NOT EXISTS (SELECT 1 FROM accounts b WHERE b.is_active=1 AND b.account_key<>a.account_key
             AND (b.display_name IN (a.account_key,a.display_name) OR b.account_key=a.display_name))
           AND NOT EXISTS (SELECT 1 FROM account_aliases x
             WHERE x.alias IN (a.account_key,a.display_name) AND x.account_key<>a.account_key)
-        ORDER BY a.sort_order,a.display_name,a.account_key""",{"cards":int(cards),"readable":int(readable)}):
+        ORDER BY a.sort_order,a.display_name,a.account_key""",{"cards":int(cards),"readable":int(readable),"foreign":int(foreign)}):
         if isinstance(key,str) and legacy.FIELD.fullmatch(key) and legacy.label(name):
             accounts[key]=name
     from .account_state import deleted_keys
@@ -61,23 +67,27 @@ def choices(connection,*,readable=False,cards=False):
 def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, authorized):
     kind,expense=parsed
     tags=getattr(parsed,'tags',())
+    project=getattr(parsed,'project',None)
     key=expense.key.removeprefix('finova:')
     check_enabled()
 
     def guard(conn):
         check_enabled()
-        prior=_replay(conn,expense,key,kind,tags)
+        prior=_replay(conn,expense,key,kind,tags,project)
         if prior is None:
-            accounts,categories=choices(conn)
+            accounts,categories=choices(conn,cards=kind=='expense')
             if expense.account not in accounts:
-                raise WriteError('UNKNOWN_ACCOUNT','請選擇已開放的台幣現金、銀行或儲值帳戶')
+                raise WriteError('UNKNOWN_ACCOUNT','請選擇此交易類型可用的台幣帳戶')
             if expense.category not in categories:
                 raise WriteError('UNKNOWN_CATEGORY','請選擇已開放的收入或支出分類')
+            if project is not None:
+                from .planning import membership
+                membership(conn,project,expense.timestamp)
         return prior
 
     body={'idempotency_key':key,'type':kind,'amount':expense.amount,'currency':'TWD',
           'account_key':expense.account,'category_key':expense.category,'occurred_at':expense.timestamp,
-          'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(tags),'project_id':None,
+          'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(tags),'project_id':project,
           'origin':{'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}}
     with authorized():
         check_enabled()
