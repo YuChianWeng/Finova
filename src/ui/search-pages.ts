@@ -7,6 +7,7 @@ export function formQuery(form:HTMLFormElement,previous:HistoryQuery):HistoryQue
   for(const k of ['from','to','account','category','tag','type','q','min','max','sort','currency','project']){const v=String(data.get(k)??'').trim();if(v)q[k]=v;}
   if(previous.mode)q.mode=previous.mode;
   if(previous.merchant)q.merchant=previous.merchant;
+  if(previous.exclude_projects)q.exclude_projects=previous.exclude_projects;
   if(!data.has('project')&&previous.project)q.project=previous.project;
   return q as HistoryQuery;
 }

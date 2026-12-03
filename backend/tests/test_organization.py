@@ -92,14 +92,15 @@ def test_category_merge_hides_source_and_moves_templates_and_transactions(ledger
     assert template_listing(ledger)['rows'][0]['template']['category_key']==target
 
 
-def test_category_merge_protects_active_trash_and_children(ledger):
+def test_category_merge_protects_active_trash_even_with_movable_children(ledger):
     source=category(ledger,'合成舊分類')
     target=category(ledger,'合成新分類')
     category(ledger,'合成子分類',parent=source)
     row=create(ledger,idempotency_key=key(),category_key=source)['transaction']
     mutation(ledger,row['id'],'delete',{'expected_version':1})
     plan,request=confirmed(ledger,'category-merge',source,target)
-    assert len(plan['blockers'])==2
+    assert plan['blockers']==['來源仍被最近刪除的交易使用']
+    assert plan['refs']==[{'type':'child','name':'合成子分類'}]
     with ledger.reading() as c:before=frozen(c)
     with pytest.raises(ApiError):call(ledger,'confirm',request)
     with ledger.reading() as c:assert frozen(c)==before

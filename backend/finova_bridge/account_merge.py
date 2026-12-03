@@ -42,8 +42,8 @@ def opening(source, target, source_rows, target_rows, now):
     return {'date': day, 'source': a.text(left), 'target': a.text(right), 'combined': a.text(left + right)}
 
 
-def amount(row, field):
-    return exact_minor(row[field + '_minor'], row[field], 2)
+def amount(row, field, exponent=2):
+    return exact_minor(row[field + '_minor'], row[field], exponent)
 
 
 def aligned_opening(source, target, source_rows, target_rows, now):
@@ -105,17 +105,19 @@ def supplied_opening(source, target, source_rows, target_rows, now, amount):
             'combined':a.text(combined),'provided_for':('source','target')[missing_index]}
 
 
-def eligible(row):
-    if row['project_id'] is not None or row['recurring_rule_id'] is not None:
+def eligible(row,exponent=2,*,allow_project=False):
+    if (row['transfer_group_id'] or '').startswith('obligation:'):
+        w._invalid('account','涉及應收應付時，請先核對原款項')
+    if (row['project_id'] is not None and not allow_project) or row['recurring_rule_id'] is not None:
         w._invalid('account', '有專案或週期交易的紀錄須另行核對')
-    unsigned = amount(row, 'amount')
-    signed = amount(row, 'signed_amount')
+    unsigned = amount(row, 'amount',exponent)
+    signed = amount(row, 'signed_amount',exponent)
     negative = row['transaction_type'] == 'expense' or row['transfer_leg'] == 'out'
     if unsigned is None or unsigned <= 0 or signed != (-unsigned if negative else unsigned):
         w._invalid('account', '交易金額或正負方向不一致，須先核對原紀錄')
 
 
-def transfer_rows(c, row, source, target):
+def transfer_rows(c, row, source, target, *, allow_foreign=False):
     group = row['transfer_group_id']
     legs = w._fetch_group(c, group)
     if len(legs) != 2 or {leg['transfer_leg'] for leg in legs} != {'out', 'in'}:
@@ -123,14 +125,26 @@ def transfer_rows(c, row, source, target):
     out, incoming = w._ordered_legs(legs)
     if any(leg['fee_of_transaction_id'] is not None for leg in legs):
         w._invalid('account', '轉帳腿不能同時是手續費')
-    if ((out['transaction_type'], out['date'], out['timestamp'], amount(out, 'amount'))
-            != (incoming['transaction_type'], incoming['date'], incoming['timestamp'], amount(incoming, 'amount'))):
+    if (any(out[field]!=incoming[field] for field in ('transaction_type','date','timestamp'))
+            or out['currency']==incoming['currency'] and amount(out,'amount',currency_precision(c,out['currency']))!=
+               amount(incoming,'amount',currency_precision(c,incoming['currency']))):
         w._invalid('account', '轉帳／卡費兩腿的時間、類型或金額不一致')
+    if not allow_foreign and (out['currency']!='TWD' or incoming['currency']!='TWD'):
+        w._invalid('account','涉及跨幣別轉帳，請使用複雜關聯合併')
     accounts = [target if target is not None and leg['account_key'] == source else leg['account_key']
                 for leg in (out, incoming)]
     if accounts[0] == accounts[1]:
         w._invalid('account', '合併後會形成同帳戶轉帳／卡費，請選擇其他目標')
-    payer, payee = [a.account(c, key) for key in accounts]
+    if allow_foreign:
+        from .web_transaction import choices
+        permitted,_=choices(c,readable=True,cards=True,foreign=True)
+        if any(key not in permitted for key in accounts):
+            w._invalid('account','轉帳對手帳戶不支援此整理')
+        payer,payee=[a.rows(c,'SELECT * FROM accounts WHERE account_key=?',(key,))[0] for key in accounts]
+        if (payer['currency'],payee['currency'])!=(out['currency'],incoming['currency']):
+            w._invalid('account','整理須保留轉帳兩端原幣')
+    else:
+        payer, payee = [a.account(c, key) for key in accounts]
     if payer['is_debt'] or bool(payee['is_debt']) != (out['transaction_type'] == 'credit_card_payment'):
         w._invalid('account', '不符合轉帳或繳卡費的帳戶類型')
     fees = w._linked_fees(c, legs)
@@ -141,7 +155,13 @@ def transfer_rows(c, row, source, target):
     return legs + fees
 
 
-def plan_rows(c, source_rows, source, target):
+def currency_precision(c,code):
+    row=c.execute('SELECT minor_exponent FROM currencies WHERE code=?',(code,)).fetchone()
+    if row is None:w._invalid('currency','找不到交易幣別精度')
+    return row[0]
+
+
+def plan_rows(c, source_rows, source, target, *, complex_links=False):
     rows = {}
     # Read original transfer legs first so a fee always resolves through its parent.
     for item in source_rows:
@@ -149,12 +169,13 @@ def plan_rows(c, source_rows, source, target):
             continue
         row = subject(c, item['id'])
         if row['transaction_type'] in TRANSFERS:
-            unit = transfer_rows(c, row, source, target)
+            unit = transfer_rows(c, row, source, target,allow_foreign=complex_links)
         else:
             unit = [row]
         for member in unit:
             checked = subject(c, member['id'], allow_fee=True)
-            eligible(checked)
+            eligible(checked,currency_precision(c,checked['currency']) if complex_links else 2,
+                     allow_project=complex_links)
             rows[checked['id']] = checked
             if len(rows) > MAX_ROWS:
                 w._invalid('account', '含轉帳兩腿及手續費的完整整理超過 500 筆')
@@ -192,7 +213,7 @@ def related(c, rows, *, limited):
     return result
 
 
-def preview(c, source, target, source_rows, target_rows, now, *, limited, align=False, missing_amount=None):
+def preview(c, source, target, source_rows, target_rows, now, *, limited, align=False, missing_amount=None,complex_links=False):
     blockers = []
     if source['is_debt'] and any(source[field] is not None and source[field] != target[field]
                                  for field in ('statement_day', 'due_day', 'credit_limit_minor')):
@@ -207,7 +228,7 @@ def preview(c, source, target, source_rows, target_rows, now, *, limited, align=
         proposed = None
         blockers.append(error.message)
     try:
-        rows = plan_rows(c, source_rows, source['account_key'], target['account_key'])
+        rows = plan_rows(c, source_rows, source['account_key'], target['account_key'],complex_links=complex_links)
         evidence = related(c, rows, limited=limited)
         validate_references(rows, evidence)
     except (WriteError, ApiError) as error:

@@ -32,9 +32,11 @@ def ensure_visible(c, key):
 
 
 def snapshot(c):
+    from .fx import listing
     data = a.snapshot(c)
     hidden = deleted_keys(c)
     data['accounts'] = [row for row in data['accounts'] if row['id'] not in hidden]
+    data['foreign_accounts'] = listing(c,foreign_only=True)['accounts']
     return data
 
 

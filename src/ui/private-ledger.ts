@@ -32,8 +32,8 @@ export function privateNav(tab: Tab, enabled: boolean, expanded = false, plannin
 export const recentScope = `僅顯示最近最多 ${RECENT_LIMIT} 筆可讀的已入帳 TWD 現金支出，非完整帳本。`;
 export const isCashExpense = (t: Transaction) => Number.isSafeInteger(t.id) && t.id > 0 && t.type === "expense" && t.direction === "out" && t.account.group === "cash" && t.amount.currency === "TWD" && !t.is_pending_sync;
 export const isPortalTransaction = (t: Transaction) => Number.isSafeInteger(t.id) && t.id > 0 &&
-  (t.amount.currency==='TWD'&&t.type==='expense'&&t.direction==='out'&&['cash','bank','stored_value','credit_card'].includes(t.account.group) ||
-   t.amount.currency==='TWD'&&t.type==='income'&&t.direction==='in'&&['cash','bank','stored_value'].includes(t.account.group) ||
+  (t.type==='expense'&&t.direction==='out'&&(['cash','bank','stored_value'].includes(t.account.group)||t.account.group==='credit_card'&&t.amount.currency==='TWD') ||
+   t.type==='income'&&t.direction==='in'&&['cash','bank','stored_value'].includes(t.account.group) ||
    t.type==='adjustment'&&!!t.card_refund_of&&t.account.group==='credit_card' ||
    t.type==='expense'&&!!t.linked_fee ||
    ['transfer','credit_card_payment'].includes(t.type)&&!!t.transfer&&['cash','bank','stored_value','credit_card'].includes(t.account.group)) && !t.is_pending_sync;

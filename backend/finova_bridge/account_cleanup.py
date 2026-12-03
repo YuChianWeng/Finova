@@ -7,7 +7,7 @@ from finance_core import accounts_write as a, write as w
 from finance_core.errors import WriteError
 from finance_core.metadata_write import KEY
 from ledger_api.timeutil import TAIPEI
-from ledger_api.money import exact_minor
+from ledger_api.money import exact_minor,format_minor
 from . import account_delete, account_merge, account_state as state, organization_refs
 from finova_v1.errors import ApiError
 from .account_tools import dependency_counts
@@ -17,13 +17,14 @@ OP = re.compile(r'webop:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 MAX_MOVE = 500
 MAX_CONTEXT = 20000
 RETENTION = 30
-LINKED_MERGES = ('merge-linked','merge-aligned','merge-single','merge-references')
+LINKED_MERGES = ('merge-linked','merge-aligned','merge-single','merge-references','merge-complex')
+REFERENCE_MERGES=('merge-references','merge-complex')
 INPUT_FIELDS = {'kind','id','target','operation_id'}
 CONFIRM_FIELDS = {'expected_preview','confirm_name','idempotency_key'}
 
 
 def input_fields(kind):
-    return INPUT_FIELDS | {'missing_amount'} if kind=='merge-single' else INPUT_FIELDS
+    return INPUT_FIELDS | {'missing_amount'} if kind in ('merge-single','merge-complex') else INPUT_FIELDS
 MAX_PENDING = 100
 MAX_EXPIRED_SHOWN = 20
 DEPENDENCIES = ('transactions_trash','account_aliases','balance_snapshots','reconciliations','loans','loan_payments','savings_goals','templates','recurring_rules')
@@ -74,10 +75,12 @@ def stored(c, operation_id):
         linked = value['kind'] in LINKED_MERGES
         aligned = value['kind']=='merge-aligned'
         single = value['kind']=='merge-single'
+        complex_links=value['kind']=='merge-complex'
         if linked:required |= {'moved_ids','target_opening_before'}
         if aligned:required.add('aligned_opening')
         if single:required.add('supplied_opening')
-        if value['kind']=='merge-references':required.add('reference_changes')
+        if value['kind'] in REFERENCE_MERGES:required.add('reference_changes')
+        if complex_links:required.add('complex_opening')
         if set(value)!=required or value['id']!=operation_id:
             raise ValueError()
         if (not isinstance(value['source'],str) or not isinstance(value['source_before'],dict)
@@ -98,7 +101,7 @@ def stored(c, operation_id):
             day, target_amount = opening
             source_amount = value['source_before']['opening_balance_minor']
             source_day = value['source_before']['opening_date']
-            if not (aligned or single) and day != source_day:
+            if not (aligned or single or complex_links) and day != source_day:
                 raise ValueError()
             if single:
                 plan = value['supplied_opening']
@@ -112,9 +115,13 @@ def stored(c, operation_id):
                         or any(not isinstance(v,str) for v in plan.values())
                         or plan['date']!=known_date or plan['provided_for']!=missing or plan[known_side]!=a.text(known_value)):
                     raise ValueError()
-            elif day is None and (source_amount is not None or target_amount is not None):
+            elif not complex_links and day is None and (source_amount is not None or target_amount is not None):
                 raise ValueError()
-            elif day is not None and (not isinstance(day,str) or type(source_amount) is not int or type(target_amount) is not int):
+            elif not complex_links and day is not None and (not isinstance(day,str) or type(source_amount) is not int or type(target_amount) is not int):
+                raise ValueError()
+            if complex_links and value['complex_opening'] is not None and (
+                    type(value['complex_opening']) is not dict or any(not isinstance(item,str) for item in value['complex_opening'].values())
+                    or not {'date','source','target','combined'}<=value['complex_opening'].keys()):
                 raise ValueError()
             if aligned:
                 plan = value['aligned_opening']
@@ -126,7 +133,7 @@ def stored(c, operation_id):
                         or plan['date']!=max(source_day,day)
                         or plan['source']!=a.text(source_amount) or plan['target']!=a.text(target_amount)):
                     raise ValueError()
-        if value['kind']=='merge-references' and not organization_refs.valid_changes(value['reference_changes']):
+        if value['kind'] in REFERENCE_MERGES and not organization_refs.valid_changes(value['reference_changes']):
             raise ValueError()
         return value
     except (ValueError,TypeError,KeyError):
@@ -157,7 +164,7 @@ def listing(c, *, now=None):
 def preview(c, body, *, now=None):
     now=now or datetime.now(TAIPEI)
     if (type(body) is not dict or set(body)!=input_fields(body.get('kind'))
-            or body.get('kind')=='merge-single' and not isinstance(body['missing_amount'],str)
+            or body.get('kind') in ('merge-single','merge-complex') and not isinstance(body['missing_amount'],str)
             or body['kind'] not in ('empty','merge','delete-linked','restore') + LINKED_MERGES or not isinstance(body['id'],str)
             or body['target'] is not None and not isinstance(body['target'],str)
             or not isinstance(body['operation_id'],str) or not OP.fullmatch(body['operation_id'])):
@@ -192,8 +199,10 @@ def preview(c, body, *, now=None):
         if stored(c,body['operation_id']) is not None:w._invalid('operation_id','整理識別碼已使用，請重新預覽')
         source_counts=dependency_counts(c,body['id'])
         dependencies = [key for key in DEPENDENCIES if not (linked or deleting) or key!='account_aliases']
-        if kind=='merge-references':
+        if kind in REFERENCE_MERGES:
             dependencies = [key for key in dependencies if key not in ('templates','recurring_rules')]
+        if kind=='merge-complex':
+            dependencies.remove('savings_goals')
         if any(source_counts[k] for k in dependencies):blockers.append('來源有待復原或其他不能處理的關聯' if linked or deleting else '來源有別名、待復原或其他關聯，本批不自動搬移或刪除')
         if not (linked or deleting) and (source['opening_date'] is not None or source['opening_balance_minor'] is not None):blockers.append('來源已有期初，須另核對期初與歷史遷移方式')
         if kind=='empty' or deleting:
@@ -239,9 +248,10 @@ def preview(c, body, *, now=None):
     if any(matched(c,row['id']) or refund_of(c,row) is not None or has_refund_history(c,row['id']) for row in ctx['transactions']):
         blockers.append('帳戶已有帳單配對或退款關聯，無法整組整理')
     reference_changes=[]
-    with_references=kind=='merge-references' or kind=='restore' and op['kind']=='merge-references'
+    complex_links=kind=='merge-complex' or kind=='restore' and op['kind']=='merge-complex'
+    with_references=kind in REFERENCE_MERGES or kind=='restore' and op['kind'] in REFERENCE_MERGES
     if with_references:
-        ctx['references']=organization_refs.snapshot(c,'account_key',body['id'],body['target'])
+        ctx['references']=organization_refs.snapshot(c,'account_key',body['id'],body['target'],goals=complex_links)
         if kind=='restore':
             reference_changes=op['reference_changes']
         else:
@@ -272,7 +282,9 @@ def preview(c, body, *, now=None):
             ctx['linked'] = account_merge.related(c,tx,limited=limited)
             moved = set(op['moved_ids'])
             before_date, before_amount = op['target_opening_before']
-            if op['kind']=='merge-single':
+            if complex_links:
+                opening=op['complex_opening']
+            elif op['kind']=='merge-single':
                 opening = op['supplied_opening']
             elif op['kind']=='merge-aligned':
                 opening = op['aligned_opening']
@@ -281,22 +293,31 @@ def preview(c, body, *, now=None):
                 opening = {'date':before_date,'source':a.text(source_amount),
                            'target':a.text(before_amount),'combined':a.text(source_amount+before_amount)}
         elif not blockers:
+            align=kind=='merge-aligned' or complex_links and bool(source['opening_date'] and target['opening_date'] and source['opening_date']!=target['opening_date'])
+            needs_opening=complex_links and bool(source['opening_date'])!=bool(target['opening_date'])
+            missing=body.get('missing_amount') if kind=='merge-single' or needs_opening else None
             tx,ctx['linked'],opening,extra = account_merge.preview(
-                c,source,target,source_rows,target_rows,now,limited=limited,align=kind=='merge-aligned',
-                missing_amount=body.get('missing_amount'))
+                c,source,target,source_rows,target_rows,now,limited=limited,align=align,
+                missing_amount=missing,complex_links=complex_links)
             blockers.extend(extra)
             moved = {row['id'] for row in tx if row['account_key']==body['id']}
-    if any(row['currency']!='TWD' for row in tx):
+    if not complex_links and any(row['currency']!='TWD' for row in tx):
         blockers.append('涉及跨幣別轉帳，請從交易明細整組處理')
         tx=[]
     if kind=='restore' and a.digest(ctx)!=op['after_fingerprint']:
         blockers.append('整理後帳戶、交易或關聯已有後續變更，不能覆寫；請先核對')
     account_names = {r['account_key']:r['display_name'] for r in ctx.get('deleted_transactions',{}).get('affected_accounts',[])}
+    precisions={row['code']:row['minor_exponent'] for row in ctx['currencies']}
+    def display_amount(row):
+        exp=precisions.get(row['currency'],2)
+        minor=exact_minor(row['amount_minor'],row['amount'],exp)
+        return None if minor is None else format_minor(minor,exp)
     return {'proof':a.digest({'body':body,'context':ctx,'operation':op}), 'kind':kind,
             'id':body['id'],'operation_id':body['operation_id'],'source_name':source['display_name'],
             'target_name':target['display_name'] if target else None,'can_confirm':not blockers,'blockers':blockers,
             'transactions':len(tx),'rows':[{'id':r['id'],'date':r['date'],'type':r['transaction_type'],
-                 'merchant':r['merchant'] or '', 'amount':a.text(exact_minor(r['amount_minor'],r['amount'],2))} |
+                 'merchant':r['merchant'] or '', 'amount':display_amount(r)} |
+                 ({'currency':r['currency']} if complex_links else {}) |
                  ({'leg':r['transfer_leg'],'fee':r['fee_of_transaction_id'] is not None} if linked or deleting else {}) |
                  ({'moves':r['id'] in moved} if linked else {}) |
                  ({'account_name':account_names.get(r['account_key'],r['account_key'])} if deleting else {}) for r in tx],
@@ -367,7 +388,7 @@ def mutate(c, body, *, now, origin, check_enabled):
         c.execute('UPDATE accounts SET is_active=?,updated_at=? WHERE account_key=?',(original['is_active'] if restore else 0,stamp,body['id']))
         _save(c,state.PREFIX+body['id'],{'id':body['id'],'deleted':not restore,'operation_id':body['operation_id'],'updated_at':stamp},stamp)
         if restore:
-            if op['kind']=='merge-references':
+            if op['kind'] in REFERENCE_MERGES:
                 organization_refs.apply(c,op['reference_changes'],stamp,restore=True)
             op=dict(op,restored_at=stamp)
         else:
@@ -375,8 +396,8 @@ def mutate(c, body, *, now, origin, check_enabled):
                 'source_before':original,'source_name':plan['source_name'],'target_name':plan['target_name'],
                 'transaction_ids':[r['id'] for r in rows],'created_at':stamp,'purge_after':deadline,
                 'restored_at':None}
-            if body['kind']=='merge-references':
-                refs=organization_refs.snapshot(c,'account_key',body['id'],body['target'])
+            if body['kind'] in REFERENCE_MERGES:
+                refs=organization_refs.snapshot(c,'account_key',body['id'],body['target'],goals=body['kind']=='merge-complex')
                 op['reference_changes'],errors=organization_refs.plan(c,refs,'account_key',body['id'],body['target'])
                 if errors:w._invalid('references','；'.join(errors))
                 organization_refs.apply(c,op['reference_changes'],stamp)
@@ -388,9 +409,11 @@ def mutate(c, body, *, now, origin, check_enabled):
                     op['aligned_opening']=plan['opening']
                 if body['kind']=='merge-single':
                     op['supplied_opening']=plan['opening']
+                if body['kind']=='merge-complex':
+                    op['complex_opening']=plan['opening']
                 after['linked']=account_merge.related(c,[change.after for change in changes],limited=limited)
-                if body['kind']=='merge-references':
-                    after['references']=organization_refs.snapshot(c,'account_key',body['id'],body['target'])
+                if body['kind'] in REFERENCE_MERGES:
+                    after['references']=organization_refs.snapshot(c,'account_key',body['id'],body['target'],goals=body['kind']=='merge-complex')
             if deleting:
                 after['deleted_transactions']=account_delete.evidence(c,rows,limited=limited)
             op['after_fingerprint']=a.digest(after)

@@ -65,6 +65,8 @@ export type Catalog = {
   frequent: {
     expense_categories: string[];      // category_key，近 90 天最常用的前 8 個
     income_categories: string[];
+    recent_expense_categories?: string[];
+    recent_income_categories?: string[];
     accounts: string[];                // account_key
   };
   projects_active: { project_id: string; name: string; start_date: ISODate; end_date: ISODate }[];
@@ -125,6 +127,7 @@ export type Transaction = {
   linked_fee?: boolean;
   card_refund_of?: number;
   transfer_accounts_archived?: boolean;
+  obligation_id?: string;
   is_pending_sync?: boolean;            // 只在前端離線佇列中使用，不會由後端回傳
   statement?: StatementRef | null;      // v1.1 提案（issue #15）：已配對到信用卡帳單的哪一行；v1.0 後端不回傳＝null
   created_at: ISODateTime;

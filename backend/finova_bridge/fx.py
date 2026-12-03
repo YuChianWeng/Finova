@@ -27,7 +27,7 @@ def balance_for(c,row,now):
     return a.balance(row,events,now) if len(events)<=LIMIT else None
 
 
-def listing(c,*,now=None):
+def listing(c,*,now=None,foreign_only=False):
     now=now or datetime.now(TAIPEI)
     accounts,_=choices(c,foreign=True)
     rows=[]
@@ -35,7 +35,7 @@ def listing(c,*,now=None):
                                    x.minor_exponent
                             FROM accounts a JOIN currencies x ON x.code=a.currency ORDER BY a.sort_order,a.account_key"""):
         key=row['account_key']
-        if key not in accounts:
+        if key not in accounts or foreign_only and row['currency']=='TWD':
             continue
         exponent=row['minor_exponent']
         try:balance=balance_for(c,row,now)

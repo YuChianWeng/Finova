@@ -5,17 +5,17 @@ import {api} from '../api/ledger';
 import {LedgerError,newIdempotencyKey} from '../api/client';
 import type {AccountsData} from './account-pages';
 
-type CleanupAction='empty'|'delete-linked'|'merge'|'merge-linked'|'merge-aligned'|'merge-single'|'merge-references';
+type CleanupAction='empty'|'delete-linked'|'merge'|'merge-linked'|'merge-aligned'|'merge-single'|'merge-references'|'merge-complex';
 export type CleanupKind=CleanupAction|'restore';
 export type CleanupInputs={kind:CleanupKind;id:string;target:string|null;operation_id:string;missing_amount?:string};
-type CleanupRow={id:number;date:string;type:string;merchant:string;amount:string;moves?:boolean;leg?:'in'|'out'|null;fee?:boolean;account_name?:string};
+type CleanupRow={id:number;date:string;type:string;merchant:string;amount:string;currency?:string;moves?:boolean;leg?:'in'|'out'|null;fee?:boolean;account_name?:string};
 export type CleanupPreview={proof:string;kind:CleanupKind;id:string;operation_id:string;source_name:string;target_name:string|null;can_confirm:boolean;blockers:string[];transactions:number;rows:CleanupRow[];purge_after:string|null;notice:string;opening?:{date:string;source:string;target:string;combined:string;source_date?:string;target_date?:string;source_movement?:string;target_movement?:string;provided_for?:'source'|'target'}|null;aliases?:string[];moved_transactions?:number;deleted_totals?:{income:string;expense:string};references?:{type:string;name:string}[]};
 export type CleanupOperation={id:string;kind:CleanupAction;source:string;target:string|null;source_name:string;target_name:string|null;created_at:string;purge_after:string;transactions:number;can_preview_restore:boolean;expired?:boolean};
 export type CleanupOperations={rows:CleanupOperation[];retention_days:number;notice:string;expired_count?:number;pending_count?:number};
 type Service=Pick<typeof api,'portalAccountOperations'|'portalCleanupPreview'|'portalCleanupConfirm'>;
-const titles:Record<CleanupKind,string>={empty:'刪除空帳戶','delete-linked':'刪除帳戶與交易',merge:'合併一般收支帳戶','merge-linked':'進階合併（期初／轉帳／卡費）','merge-aligned':'合併不同日期期初','merge-single':'補齊單邊期初後合併','merge-references':'合併並轉移範本與週期規則',restore:'復原帳戶整理'};
-const actions:CleanupAction[]=['empty','delete-linked','merge','merge-linked','merge-aligned','merge-single','merge-references'];
-const isMerge=(kind:CleanupAction)=>kind==='merge'||kind==='merge-linked'||kind==='merge-aligned'||kind==='merge-single'||kind==='merge-references';
+const titles:Record<CleanupKind,string>={empty:'刪除空帳戶','delete-linked':'刪除帳戶與交易',merge:'合併一般收支帳戶','merge-linked':'進階合併（期初／轉帳／卡費）','merge-aligned':'合併不同日期期初','merge-single':'補齊單邊期初後合併','merge-references':'合併並轉移範本與週期規則','merge-complex':'合併期初、外幣轉帳與存錢目標',restore:'復原帳戶整理'};
+const actions:CleanupAction[]=['empty','delete-linked','merge','merge-linked','merge-aligned','merge-single','merge-references','merge-complex'];
+const isMerge=(kind:CleanupAction)=>kind==='merge'||kind==='merge-linked'||kind==='merge-aligned'||kind==='merge-single'||kind==='merge-references'||kind==='merge-complex';
 const options=(data:AccountsData,chosen:string,active=false)=>data.accounts.filter(a=>!active||!a.archived).map(a=>`<option value="${esc(a.id)}" ${a.id===chosen?'selected':''}>${esc(a.name)}${a.archived?'（已封存）':''}</option>`).join('');
 
 function transactionType(row:CleanupRow){
@@ -41,7 +41,7 @@ function linkedPreview(plan:CleanupPreview){
   const supplied=opening?.provided_for
     ? `<p>${opening.provided_for==='source'?'來源':'目標'}原期初未知。此次確認以 ${esc(opening.date)} 台北日初的手動輸入金額合併。新期初前的餘額顯示未知。${restore?' 復原後，原本未設定的一側回到未知。':''}</p>`:'';
   const sourceAliases=aliases?.length?`<details><summary>來源別名保留在原帳戶（${aliases.length} 個）</summary><p>合併期間，這些別名不會改指向目標。</p><ul>${aliases.map(alias=>`<li>${esc(alias)}</li>`).join('')}</ul></details>`:'';
-  const refs=plan.references?`<p>${restore?'復原':'轉移'} ${plan.references.length} 項關聯</p><ul>${plan.references.map(ref=>`<li>${ref.type==='rule'?'週期規則':'範本'} · ${esc(ref.name)}</li>`).join('')}</ul>`:'';
+  const refs=plan.references?`<p>${restore?'復原':'轉移'} ${plan.references.length} 項關聯</p><ul>${plan.references.map(ref=>`<li>${ref.type==='rule'?'週期規則':ref.type==='goal'?'連結存錢目標':'範本'} · ${esc(ref.name)}</li>`).join('')}</ul>`:'';
   return `<p>${summary}</p>${breakdown}${alignment}${supplied}${sourceAliases}${refs}`;
 }
 
@@ -50,7 +50,7 @@ function transactionPreview(plan:CleanupPreview){
   const linked=plan.moved_transactions!==undefined;
   const deleting=plan.deleted_totals!==undefined;
   const accountHeading=linked?'<th>帳戶歸屬</th>':deleting?'<th>受影響帳戶</th>':'';
-  return `<details ${deleting?'open':''}><summary>查看預覽紀錄（${plan.rows.length} 筆）</summary><div class="portal-table-wrap"><table><thead><tr><th>日期</th><th>名稱</th><th>類型</th><th>金額</th>${accountHeading}</tr></thead><tbody>${plan.rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.merchant||'未命名')}</td><td>${transactionType(r)}</td><td>NT$ ${plain(r.amount,'TWD',2)}</td>${linked?`<td>${r.moves?'搬移':'維持原帳戶'}</td>`:deleting?`<td>${esc(r.account_name??'')}</td>`:''}</tr>`).join('')}</tbody></table></div></details>`;
+  return `<details ${deleting?'open':''}><summary>查看預覽紀錄（${plan.rows.length} 筆）</summary><div class="portal-table-wrap"><table><thead><tr><th>日期</th><th>名稱</th><th>類型</th><th>金額</th>${accountHeading}</tr></thead><tbody>${plan.rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.merchant||'未命名')}</td><td>${transactionType(r)}</td><td>${r.currency&&r.currency!=='TWD'?esc(r.currency)+' '+esc(r.amount):'NT$ '+plain(r.amount,'TWD',2)}</td>${linked?`<td>${r.moves?'搬移':'維持原帳戶'}</td>`:deleting?`<td>${esc(r.account_name??'')}</td>`:''}</tr>`).join('')}</tbody></table></div></details>`;
 }
 
 function deletePreview(plan:CleanupPreview){
@@ -86,9 +86,9 @@ export class AccountCleanup {
     if(target.form?.id==='account-cleanup-form'){
       if(target.name==='kind')this.kind=target.value as CleanupAction;else if(target.name==='source')this.source=target.value;else if(target.name==='target')this.target=target.value;
       if(target.name==='missing_amount')this.missingAmount=target.value;
-      else if(this.kind==='merge-single')this.missingAmount='';
+      else if(['merge-single','merge-complex'].includes(this.kind))this.missingAmount='';
       this.plan=null;this.inputs=null;this.confirmName='';document.querySelector('#account-cleanup-plan')?.remove();
-      if(target.name==='kind'||this.kind==='merge-single'&&target.name!=='missing_amount')this.hooks.paint();
+      if(target.name==='kind'||['merge-single','merge-complex'].includes(this.kind)&&target.name!=='missing_amount')this.hooks.paint();
     }else if(target.form?.id==='account-cleanup-confirm-form'){
       this.confirmName=target.value;
       const button=document.querySelector<HTMLButtonElement>('#account-cleanup-confirm-form button');
@@ -107,7 +107,7 @@ export class AccountCleanup {
     if(!this.hooks.canSend()||this.readBusy||this.writeBusy||this.uncertain)return;
     let body:CleanupInputs;
     if(operationId){const op=this.operations?.rows.find(row=>row.id===operationId&&row.can_preview_restore);if(!op)return;body={kind:'restore',id:op.source,target:op.target,operation_id:op.id};}
-    else body={kind:this.kind,id:this.source,target:isMerge(this.kind)?this.target:null,operation_id:'webop:'+crypto.randomUUID(),...(this.kind==='merge-single'?{missing_amount:this.missingAmount.trim()}:{})};
+    else body={kind:this.kind,id:this.source,target:isMerge(this.kind)?this.target:null,operation_id:'webop:'+crypto.randomUUID(),...(['merge-single','merge-complex'].includes(this.kind)?{missing_amount:this.missingAmount.trim()}:{})};
     const owner=this.owner,turn=++this.turn;this.readBusy=true;this.plan=null;this.inputs=null;this.confirmName='';this.message='';this.hooks.paint();
     try{
       const plan=await this.service.portalCleanupPreview(body);
@@ -153,7 +153,7 @@ export class AccountCleanup {
     const missingSide=source&&target&&Boolean(source.opening_date)!==Boolean(target.opening_date)
       ? (source.opening_date?target:source) : null;
     const knownDate=source?.opening_date??target?.opening_date;
-    const singleInput=this.kind==='merge-single'?`<p>${missingSide&&knownDate?`請核對 ${esc(missingSide.name)} 在 ${esc(knownDate)} 台北日初的期初。`:'請選擇恰有一邊缺少期初的兩個帳戶。'}</p>
+    const singleInput=this.kind==='merge-single'||this.kind==='merge-complex'&&missingSide?`<p>${missingSide&&knownDate?`請核對 ${esc(missingSide.name)} 在 ${esc(knownDate)} 台北日初的期初。`:'請選擇恰有一邊缺少期初的兩個帳戶。'}</p>
       <label for="cleanup-missing-amount">缺少的期初（TWD，可為負數）</label><input class="in" id="cleanup-missing-amount" name="missing_amount" inputmode="decimal" value="${esc(this.missingAmount)}" required>`:'';
     if(!data)return title+'<section class="card"><p>連線後重新讀取帳戶，才能預覽與確認。</p></section>';
     return title+`<section class="card"><h2 class="h2">預覽帳戶整理</h2><form id="account-cleanup-form"><fieldset ${off}><label for="cleanup-kind">操作方式</label><select class="in" name="kind" id="cleanup-kind">${actions.map(action=>`<option value="${action}" ${this.kind===action?'selected':''}>${titles[action]}</option>`).join('')}</select><label for="cleanup-source">來源帳戶</label><select class="in" name="source" id="cleanup-source">${options(data,this.source)}</select>${isMerge(this.kind)?`<label for="cleanup-target">合併目標</label><select class="in" name="target" id="cleanup-target"><option value="">請選目標帳戶</option>${options(data,this.target,true)}</select>`:''}${singleInput}<button class="btn" ${!data.accounts.length?'disabled':''}>預覽整理</button></fieldset></form></section>

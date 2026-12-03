@@ -1,6 +1,6 @@
 """Owner budget, project, and savings writes on schema 2."""
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import re
@@ -220,11 +220,45 @@ def projects(c,service,now):
             label=service.meta.categories[category].name if category in service.meta.categories else '專案總預算' if category is None else category
             lines.append(dict(budget_line(category,label,limit['amount_minor'],0,used,None,exp,rev),currency=currency))
         start,end=iso_day(row['start_date'],'start_date'),iso_day(row['end_date'],'end_date')
+        days_left=max(0,(end-max(start,now.date())).days+1)
+        daily={}
+        if days_left and row['status'] not in ('closed','archived'):
+            for line in lines:
+                if line['category'] is None:
+                    code=line['currency']
+                    exp=service.meta.exponent(code)
+                    remaining=int(Decimal(line['remaining']).scaleb(exp))
+                    daily[code]=divide_minor(max(0,remaining),days_left,exp)
         output.append({'id':key,'name':row['name'],'start':start.isoformat(),'end':end.isoformat(),'note':row['note'],
                        'status':effective_project_status(row['status'],start,end,now.date()),'stored_status':row['status'],
                        'count_monthly':bool(row['count_in_monthly_budget']),'revision':rev,'lines':lines,
+                       'days_left':days_left,'daily_available':daily,
                        'spent':{currency:format_minor(dims.get(None,0),service.meta.exponent(currency)) for currency,dims in usage.items()}})
     return output
+
+
+def project_detail(c,key,now):
+    row=settings(c,'projects','project_id',key)
+    if row is None:w._invalid('project','找不到專案')
+    service=LedgerService(c,now=now)
+    daily={}
+    categories={}
+    for day,currency,category,used in c.execute(f"""SELECT t.date,t.currency,t.category_key,{USED_SQL}
+        FROM transactions t LEFT JOIN raw_events r ON r.id=t.raw_event_id JOIN accounts acc ON acc.account_key=t.account_key
+        WHERE {EXPENSE_SQL} AND t.project_id=? AND t.status='confirmed' AND acc.bucket<>'investment'
+        AND ledger_instant(t.timestamp)<=? GROUP BY t.date,t.currency,t.category_key ORDER BY t.date""",(key,service.now_instant)):
+        point=daily.setdefault(day,{})
+        point[currency]=point.get(currency,0)+used
+        main=service.meta.main_key(category) if category in service.meta.categories else None
+        bucket=categories.setdefault(currency,{})
+        bucket[main]=bucket.get(main,0)+used
+    return {'id':key,'days':len(daily),
+            'daily':[{'date':day,'amount':{code:format_minor(value,service.meta.exponent(code)) for code,value in points.items()}}
+                     for day,points in list(daily.items())[-90:]],
+            'categories':{code:[{'category':key,'name':service.meta.categories[key].name if key else '未分類／待對應',
+                                 'amount':format_minor(value,service.meta.exponent(code))}
+                                for key,value in sorted(dims.items(),key=lambda item:(-item[1],item[0] or ''))]
+                          for code,dims in categories.items()}}
 
 
 def project_write(c,action,body,stamp):
@@ -291,17 +325,38 @@ def savings(c,now,accounts):
         else:
             current=int(Decimal(linked['balance']).scaleb(exp)) if linked and linked['currency']==row['currency'] and linked['balance'] is not None else None
         monthly=None
+        projected=None
+        behind=False
+        start=iso_day(row['start_date'],'start')
+        progress=[]
+        if row['progress_mode']=='manual':
+            value=row['start_minor']
+            for item in entries:
+                value+=item['amount_minor']
+                progress.append({'date':item['entry_date'],'amount':format_minor(value,exp)})
+        if current is not None and now.date()>=start:
+            if current>=row['target_minor']:
+                projected=now.date()
+            elif row['progress_mode']=='manual' and current>row['start_minor'] and now.date()>start:
+                gained=current-row['start_minor']
+                days=(now.date()-start).days
+                wait=((row['target_minor']-current)*days+gained-1)//gained
+                if wait<=(date(2199,12,31)-now.date()).days:
+                    projected=now.date()+timedelta(days=wait)
         if current is not None and row['deadline']:
             end=iso_day(row['deadline'],'deadline')
             if end>=now.date():
                 left=(end.year-now.year)*12+end.month-now.month+1
                 monthly=(max(0,row['target_minor']-current)+left-1)//left
+            behind=current<row['target_minor'] and (end<=now.date() or projected is not None and projected>end)
         result.append({'id':row['goal_id'],'name':row['name'],'currency':row['currency'],'target':format_minor(row['target_minor'],exp),
                        'start_amount':format_minor(row['start_minor'],exp),'start':row['start_date'],'deadline':row['deadline'],
                        'mode':row['progress_mode'],'account':row['linked_account_key'],'status':row['status'],'note':row['note'],
                        'current':format_minor(current,exp) if current is not None else None,
                        'remaining':format_minor(max(0,row['target_minor']-current),exp) if current is not None else None,
                        'monthly':format_minor(monthly,exp) if monthly is not None else None,
+                       'projected_date':projected.isoformat() if projected else None,'behind':behind,
+                       'progress':progress[-30:],
                        'revision':goal_revision(row,entries),
                        'entries':[{'date':item['entry_date'],'amount':format_minor(item['amount_minor'],exp),'note':item['note']} for item in reversed(entries[-30:])]})
     return result
@@ -369,6 +424,7 @@ FIELDS={
  'project-budget-remove':{'id','currency','category'},
  'goal':{'id','name','currency','target','start_amount','start','deadline','mode','account','status','note'},
  'goal-entry':{'id','date','amount','note'},
+ 'reminder-settings':{'reconcile_days','card_days'},
  'rule':{'id','name','kind','account','category','amount','frequency','interval','start','end','time','active','note'},
  'rule-confirm':{'id','due'},
  'rule-skip':{'id','due'},
@@ -376,7 +432,9 @@ FIELDS={
 
 
 def mutate(c,action,body,*,now,origin,check_enabled):
-    if (action not in FIELDS or type(body) is not dict or set(body)!=FIELDS[action]|{'expected_revision','idempotency_key'}
+    required=FIELDS.get(action,set())|{'expected_revision','idempotency_key'}
+    allowed=(required,required|{'weekday','monthday'}) if action=='rule' else (required,)
+    if (action not in FIELDS or type(body) is not dict or set(body) not in allowed
             or not isinstance(body['idempotency_key'],str) or not KEY.fullmatch(body['idempotency_key'])
             or body['expected_revision'] is not None and (not isinstance(body['expected_revision'],str)
                 or not re.fullmatch('[a-f0-9]{64}',body['expected_revision']))):
@@ -401,6 +459,9 @@ def mutate(c,action,body,*,now,origin,check_enabled):
             result=project_write(c,action,body,stamp)
         elif action.startswith('goal'):
             result=goal_write(c,action,body,stamp,now)
+        elif action=='reminder-settings':
+            from .reminders import save
+            result=save(c,body,stamp)
         else:
             from .recurring import write_rule
             result=write_rule(c,action,body,stamp,now,org)

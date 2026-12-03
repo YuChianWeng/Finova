@@ -17,6 +17,7 @@ from .web_transaction import choices
 PREFIX='finova.card-statement.v1:'
 CSV_FIELDS=['date','kind','description','amount']
 KINDS=('charge','refund','payment')
+KIND_LABELS={'消費':'charge','刷卡':'charge','退款':'refund','退刷':'refund','繳款':'payment','繳卡費':'payment'}
 MAX_ROWS=20000
 MAX_IMPORT=100
 
@@ -162,25 +163,59 @@ def detail(c,account,month,now):
             'can_finalize':bool(lines) and delta==0 and all(line['state'] in ('ignored','matched') for line in lines)}
 
 
-def parse_csv(text,start,end):
+def csv_reader(text):
     if not isinstance(text,str) or len(text.encode('utf-8'))>6500:
         w._invalid('csv','CSV 每次最多 6,500 bytes')
+    for delimiter in (',','\t',';'):
+        reader=csv.reader(StringIO(text.lstrip('\ufeff'),newline=''),delimiter=delimiter,strict=True)
+        try:
+            columns=[label.strip() for label in next(reader,[])]
+        except csv.Error:
+            continue
+        if 4<=len(columns)<=24 and all(label and visible_text(label,100) for label in columns):
+            return reader,columns
+    w._invalid('csv','請使用逗號、Tab 或分號分隔的 4 至 24 個具名欄位')
+
+
+def statement_day(value):
+    match=re.fullmatch(r'(\d{3,4})[/-](\d{1,2})[/-](\d{1,2})',value)
+    if match is None:raise ValueError()
+    year,month,day=map(int,match.groups())
+    if len(match[1])==3:year+=1911
+    return date(year,month,day)
+
+
+def parse_csv(text,start,end,mapping=None,*,offer_mapping=False):
     rows=[]
     seen=set()
     try:
-        reader=csv.reader(StringIO(text.lstrip('\ufeff'),newline=''),strict=True)
-        if next(reader,None)!=CSV_FIELDS:
-            w._invalid('csv','CSV 標題須為 date,kind,description,amount')
+        reader,columns=csv_reader(text)
+        if mapping is None:
+            names=[label.casefold() for label in columns]
+            if any(names.count(field)!=1 for field in CSV_FIELDS):
+                if offer_mapping:
+                    return None,columns
+                w._invalid('csv','請對應入帳日期、交易類型、交易名稱與金額欄位')
+            mapping={field:names.index(field) for field in CSV_FIELDS}
+        if (type(mapping) is not dict or set(mapping)!=set(CSV_FIELDS)
+                or any(type(index) is not int or not 0<=index<len(columns) for index in mapping.values())
+                or len(set(mapping.values()))!=len(CSV_FIELDS)):
+            w._invalid('mapping','請為每個帳單項目選擇不同的 CSV 欄位')
         for cols in reader:
             if not cols:
                 continue
-            if len(cols)!=4 or len(rows)==MAX_IMPORT:
-                w._invalid('csv','CSV 必須有四欄，每次最多 100 筆')
-            raw_date,kind,name,money=(item.strip() for item in cols)
-            day=date.fromisoformat(raw_date)
-            if (day.isoformat()!=raw_date or not start<=day<=end or kind not in KINDS
+            if len(cols)!=len(columns) or len(rows)==MAX_IMPORT:
+                w._invalid('csv','每列欄位數須與標題一致，每次最多 100 筆')
+            raw_date,kind,name,money=(cols[mapping[field]].strip() for field in CSV_FIELDS)
+            kind=KIND_LABELS.get(kind,kind.casefold())
+            day=statement_day(raw_date)
+            if (not start<=day<=end or kind not in KINDS
                     or not visible_text(name,100)):
                 w._invalid('csv',f'第 {reader.line_num} 行的入帳日期、類型或名稱不符')
+            raw_date=day.isoformat()
+            if re.fullmatch(r'[+-]?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?',money):
+                money=money.replace(',','')
+            money=money.removeprefix('+')
             minor=a.money(money)
             if minor==0 or (minor>0)!=(kind=='charge'):
                 w._invalid('csv',f'第 {reader.line_num} 行的消費須為正，退款及繳款須為負')
@@ -192,16 +227,21 @@ def parse_csv(text,start,end):
         w._invalid('csv','CSV 日期或欄位格式錯誤')
     if not rows:
         w._invalid('csv','CSV 至少須有一筆資料')
-    return rows
+    return rows,columns
 
 
 def preview(c,body,now):
-    if type(body) is not dict or set(body)!={'account','month','csv'}:
+    fields={'account','month','csv'}
+    if type(body) is not dict or set(body) not in (fields,fields|{'mapping'}):
         w._invalid('request','請選擇信用卡、帳單月份及 CSV')
     data=detail(c,body['account'],body['month'],now)
-    rows=parse_csv(body['csv'],date.fromisoformat(data['start']),date.fromisoformat(data['end']))
+    mapping=body.get('mapping')
+    rows,columns=parse_csv(body['csv'],date.fromisoformat(data['start']),date.fromisoformat(data['end']),
+                           mapping,offer_mapping='mapping' in body and mapping is None)
+    if rows is None:
+        return {'columns':columns}
     return {'rows':[{**row,'amount':a.text(row['minor'])} for row in rows],
-            'proof':a.digest({'lines':rows,'account':body['account'],'month':body['month'],'rev':data['revision']}),
+            'proof':a.digest({'lines':rows,'account':body['account'],'month':body['month'],'rev':data['revision'],'mapping':mapping}),
             'replace_available':not data['finalized'] and not any(row['matched'] is not None for row in data['lines'])}
 
 
@@ -209,7 +249,11 @@ def change(c,action,body,*,now,origin,check_enabled):
     fields={'account','month','idempotency_key','expected_revision'}
     extras={'import':{'csv'},'match':{'line','transaction'},'unmatch':{'line'},'ignore':{'line'},
             'finalize':set(),'reopen':set()}
-    if (type(body) is not dict or action not in extras or set(body)!=fields|extras[action]
+    expected_fields=fields|extras.get(action,set())
+    if action=='import' and type(body) is dict and 'mapping' in body:
+        expected_fields|={'mapping'}
+    if (type(body) is not dict or action not in extras or set(body)!=expected_fields
+            or action=='import' and 'mapping' in body and type(body['mapping']) is not dict
             or not isinstance(body['idempotency_key'],str) or not KEY.fullmatch(body['idempotency_key'])
             or not isinstance(body['expected_revision'],str) or not re.fullmatch('[a-f0-9]{64}',body['expected_revision'])):
         w._invalid('request','帳單操作欄位錯誤')
@@ -231,7 +275,7 @@ def change(c,action,body,*,now,origin,check_enabled):
         model=stored(c,key)
         expected=body['expected_revision']
         if action=='import':
-            plan=preview(c,{k:body[k] for k in ('account','month','csv')},now)
+            plan=preview(c,{k:body[k] for k in ('account','month','csv','mapping') if k in body},now)
             if plan['proof']!=expected:
                 raise w.errors.WriteError('VERSION_CONFLICT','帳單或預覽已變更，請重新核對')
             if not plan['replace_available']:

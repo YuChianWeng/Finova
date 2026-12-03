@@ -46,8 +46,9 @@ def invalid(message='歷史查詢參數不符，請重新查詢'):
 
 class HistoryReader:
     def __init__(self, now=None, *, choices=catalog_choices, view=None,
-                 scope=SCOPE, types=('expense',), context=lambda c:None, uncategorized_types=()):
+                 scope=SCOPE, types=('expense',), context=lambda c:None, uncategorized_types=(), currency='TWD'):
         self.uncategorized_types=uncategorized_types
+        self.currency=currency
         self._secret = secrets.token_bytes(32)
         self._now = now or (lambda: datetime.now(TAIPEI))
         self.choices,self.view,self.scope,self.types,self.context=choices,view,scope,types,context
@@ -110,13 +111,14 @@ class HistoryReader:
             category_clause=f"category_key IN ({marks(categories)})"
             if self.uncategorized_types:
                 category_clause=f"({category_clause} OR (category_key IS NULL AND transaction_type IN ({marks(self.uncategorized_types)})))"
+            currency_clause=' AND currency=?' if self.currency is not None else ''
             sql = f'''SELECT *, COALESCE(julianday(timestamp),0.0) AS history_sort FROM transactions
-                WHERE transaction_type IN ({marks(self.types)}) AND status='confirmed' AND currency='TWD'
+                WHERE transaction_type IN ({marks(self.types)}) AND status='confirmed'{currency_clause}
                 AND account_key IN ({marks(selected)}) AND {category_clause}
                 AND COALESCE(date(timestamp,'+8 hours'),date)>=?
                 AND COALESCE(date(timestamp,'+8 hours'),date)<=? AND id<=?
                 AND (julianday(timestamp) IS NULL OR julianday(timestamp)<=julianday(?))'''
-            values = [*self.types, *selected, *categories, *self.uncategorized_types, params['from'], params['to'], cursor['high'], cursor['as_of']]
+            values = [*self.types, *([self.currency] if self.currency is not None else []), *selected, *categories, *self.uncategorized_types, params['from'], params['to'], cursor['high'], cursor['as_of']]
             if cursor['after'] is not None:
                 instant, row_id = cursor['after']
                 sql += ' AND (COALESCE(julianday(timestamp),0.0)<? OR (COALESCE(julianday(timestamp),0.0)=? AND id<?))'

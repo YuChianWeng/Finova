@@ -1,6 +1,7 @@
 """Owner web expense/income policy; all writes still belong to finance_core."""
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 import re
 
 from finance_core import write
@@ -18,8 +19,20 @@ class Draft:
     expense: object
     tags: tuple
     project: str | None = None
+    currency: str = 'TWD'
+    foreign_amount: str | None = None
 
     def __iter__(self): return iter((self.kind,self.expense))
+
+
+@dataclass(frozen=True)
+class ForeignExpense(legacy.Expense):
+    currency: str
+    exponent: int
+
+    @property
+    def amount(self):
+        return format(Decimal(self.minor).scaleb(-self.exponent),'f')
 
 
 def parse(payload):
@@ -36,15 +49,43 @@ def parse(payload):
         raise ApiError('VALIDATION_ERROR','支出須使用有效的專案識別碼')
     body['project_id']=None
     body['type']='expense'
+    currency=body.get('currency')
+    if not isinstance(currency,str) or not re.fullmatch('[A-Z]{3,8}',currency):
+        raise ApiError('VALIDATION_ERROR','請選擇帳戶的原幣')
+    foreign_amount=None
+    if currency!='TWD':
+        foreign_amount=body.get('amount')
+        if not isinstance(foreign_amount,str) or not re.fullmatch(r'(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,8})?',foreign_amount):
+            raise ApiError('VALIDATION_ERROR','請輸入十進位金額')
+        body.update(currency='TWD',amount='1')
     if kind=='income' and not body.get('merchant'):
         body['merchant']='未命名收入'
-    return Draft(kind,legacy.expense_from(body),tuple(sorted(tags)),project)
+    return Draft(kind,legacy.expense_from(body),tuple(sorted(tags)),project,currency,foreign_amount)
+
+
+def resolve_expense(c,draft):
+    if not isinstance(draft,Draft) or draft.foreign_amount is None:
+        return draft
+    from .planning import exponent
+    precision=exponent(c,draft.currency)
+    if len(draft.foreign_amount.partition('.')[2])>precision:
+        raise WriteError('AMOUNT_PRECISION','金額小數位數不符合帳戶原幣')
+    _,minor=write._parse_amount(draft.foreign_amount,'amount',precision)
+    fields=vars(draft.expense)
+    return replace(draft,expense=ForeignExpense(**(fields|{'minor':minor}),currency=draft.currency,exponent=precision),
+                   foreign_amount=None)
+
+
+def account_currency(c,key):
+    row=c.execute('SELECT currency FROM accounts WHERE account_key=?',(key,)).fetchone()
+    return row[0] if row else None
 
 
 def choices(connection,*,readable=False,cards=False,foreign=False):
     accounts={}
     for key,name in connection.execute("""SELECT a.account_key,a.display_name FROM accounts a
         WHERE (:readable=1 OR a.is_active=1) AND (a.currency='TWD' OR (:foreign=1 AND a.account_group<>'credit_card'))
+          AND EXISTS (SELECT 1 FROM currencies m WHERE m.code=a.currency)
           AND a.bucket='living' AND (a.is_debt=0 OR (:cards=1 AND a.account_group='credit_card' AND a.is_debt=1))
           AND (a.account_group IN ('cash','bank','stored_value') OR (:cards=1 AND a.account_group='credit_card'))
           AND NOT EXISTS (SELECT 1 FROM accounts b WHERE b.is_active=1 AND b.account_key<>a.account_key
@@ -65,9 +106,11 @@ def choices(connection,*,readable=False,cards=False,foreign=False):
 
 
 def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, authorized):
+    parsed=resolve_expense(connection,parsed)
     kind,expense=parsed
     tags=getattr(parsed,'tags',())
     project=getattr(parsed,'project',None)
+    currency=getattr(expense,'currency','TWD')
     key=expense.key.removeprefix('finova:')
     check_enabled()
 
@@ -75,9 +118,11 @@ def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, a
         check_enabled()
         prior=_replay(conn,expense,key,kind,tags,project)
         if prior is None:
-            accounts,categories=choices(conn,cards=kind=='expense')
+            accounts,categories=choices(conn,cards=kind=='expense',foreign=True)
             if expense.account not in accounts:
-                raise WriteError('UNKNOWN_ACCOUNT','請選擇此交易類型可用的台幣帳戶')
+                raise WriteError('UNKNOWN_ACCOUNT','請選擇此交易類型可用的帳戶')
+            if account_currency(conn,expense.account)!=currency:
+                write._invalid('currency','幣別須與帳戶原幣相同')
             if expense.category not in categories:
                 raise WriteError('UNKNOWN_CATEGORY','請選擇已開放的收入或支出分類')
             if project is not None:
@@ -85,7 +130,7 @@ def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, a
                 membership(conn,project,expense.timestamp)
         return prior
 
-    body={'idempotency_key':key,'type':kind,'amount':expense.amount,'currency':'TWD',
+    body={'idempotency_key':key,'type':kind,'amount':expense.amount,'currency':currency,
           'account_key':expense.account,'category_key':expense.category,'occurred_at':expense.timestamp,
           'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(tags),'project_id':project,
           'origin':{'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}}

@@ -21,7 +21,7 @@ from ledger_api.serialize import serialize_transaction
 SECRET=secrets.token_bytes(32)
 MAX_ROWS=20000
 MAX_EXPORT=5000
-KEYS={'from','to','account','category','tag','type','q','min','max','sort','mode','currency','merchant','project','limit','cursor','snapshot'}
+KEYS={'from','to','account','category','tag','type','q','min','max','sort','mode','currency','merchant','project','limit','cursor','snapshot','exclude_projects'}
 
 def fail(message='請檢查查詢條件；期間最多 366 天'):
     raise ApiError('VALIDATION_ERROR',message)
@@ -54,6 +54,8 @@ def query_values(query,export,now):
         a,b=date.fromisoformat(values['from']),date.fromisoformat(values['to'])
         if a.isoformat()!=values['from'] or b.isoformat()!=values['to'] or not 0<=(b-a).days<366 or b>now.date():raise ValueError()
         if values.get('mode','owner') not in ('owner','report'):raise ValueError()
+        if 'exclude_projects' in values and (values.get('mode')!='report' or values['exclude_projects']!='true'):
+            raise ValueError()
         if values.get('sort','newest') not in ('newest','oldest','amount_desc','amount_asc'):raise ValueError()
         limit=values.get('limit','25')
         if not re.fullmatch(r'[1-9][0-9]{0,2}',limit) or int(limit)>100:raise ValueError()
@@ -108,8 +110,8 @@ def search(c,query,*,export=False,now=None):
     for row in raw:
         refund=refund_of(c,row)
         kind='expense' if refund is not None else row['transaction_type']
+        if v.get('exclude_projects') and row['project_id'] and kind in ('expense','loan_interest_payment'):continue
         if kind not in types or row['account_key'] not in eligible_accounts:continue
-        if mode=='owner' and row['currency']!='TWD' and kind not in ('transfer','credit_card_payment') and not row['fee_of_transaction_id']:continue
         if mode=='owner' and row['category_key'] not in categories and not (row['category_key'] is None and row['transfer_group_id'] and row['transaction_type'] in ('transfer','credit_card_payment')):continue
         if v.get('account') and row['account_key']!=v['account']:continue
         if v.get('project') and row['project_id']!=v['project']:continue

@@ -19,6 +19,8 @@ export type CardStatement={
   lines:StatementLine[];difference:string;revision:string;finalized:boolean;can_finalize:boolean;
 };
 export type CardImportPreview={rows:(Entry&{duplicate:boolean})[];proof:string;replace_available:boolean};
+const columnLabels={date:'入帳日期',kind:'交易類型',description:'交易名稱',amount:'金額'} as const;
+type Mapping=Record<keyof typeof columnLabels,number>;
 const money=(amount:string|null)=>amount===null?'未知':esc(fmt(amount,'TWD'));
 const formText=(form:FormData,key:string)=>String(form.get(key)??'');
 
@@ -28,7 +30,9 @@ export class CardPanel {
   private bill:CardStatement|null=null;
   private account='';
   private month=today().slice(0,7);
-  private csv:{text:string;plan:CardImportPreview}|null=null;
+  private csv:{text:string;plan:CardImportPreview;mapping:Mapping|null}|null=null;
+  private csvDraft:{text:string;columns:string[];mapping:Partial<Mapping>}|null=null;
+  private csvFile:File|null=null;
   private charge:Transaction|null=null;
   private refundDraft={amount:'',occurred_at:'',note:''};
 
@@ -36,7 +40,7 @@ export class CardPanel {
     this.task=new PortalCommand(canSend,paint);
   }
   reset(){
-    this.task.reset();this.cards=null;this.bill=null;this.csv=null;this.charge=null;
+    this.task.reset();this.cards=null;this.bill=null;this.csv=null;this.csvDraft=null;this.csvFile=null;this.charge=null;
     this.account='';this.month=today().slice(0,7);
     this.refundDraft={amount:'',occurred_at:'',note:''};
   }
@@ -53,7 +57,17 @@ export class CardPanel {
     return true;
   }
   input(target:HTMLInputElement){
-    if(target.form?.id==='card-refund'&&['amount','occurred_at','note'].includes(target.name)){
+    const form=target.form?.id;
+    if(form==='card-month'){
+      if(target.name==='account')this.account=target.value;
+      if(target.name==='month')this.month=target.value;
+    }else if(form==='card-csv'&&target.name==='csv'){
+      this.csvFile=target.files?.[0]??null;
+    }else if(form==='card-csv-mapping'&&this.csvDraft&&Object.hasOwn(columnLabels,target.name)){
+      const field=target.name as keyof Mapping;
+      if(target.value==='')delete this.csvDraft.mapping[field];
+      else this.csvDraft.mapping[field]=Number(target.value);
+    }else if(form==='card-refund'&&['amount','occurred_at','note'].includes(target.name)){
       this.refundDraft[target.name as keyof typeof this.refundDraft]=target.value;
     }
   }
@@ -61,16 +75,35 @@ export class CardPanel {
     if(this.task.disabled)return;
     const fields=new FormData(form);
     if(form.id==='card-month'){
-      this.account=formText(fields,'account');this.month=formText(fields,'month');this.bill=null;this.csv=null;
+      this.account=formText(fields,'account');this.month=formText(fields,'month');this.bill=null;this.csv=null;this.csvDraft=null;this.csvFile=null;
       await this.task.read(()=>api.portalCardStatement(this.account,this.month),data=>{this.bill=data;});
     }else if(form.id==='card-csv'&&this.bill){
-      const file=fields.get('csv'),{account,month}=this.bill;
-      this.csv=null;
+      const file=this.csvFile??fields.get('csv'),{account,month}=this.bill;
+      this.csv=null;this.csvDraft=null;
       await this.task.read(async()=>{
-        if(!(file instanceof File)||!file.size||file.size>6500)throw new LedgerError('VALIDATION_ERROR','請選擇 6,500 bytes 以內的 UTF-8 CSV。',400);
-        const text=await file.text();
-        return {text,plan:await api.portalCardPreview({account,month,csv:text})};
-      },result=>{this.csv=result;});
+        if(!(file instanceof File)||!file.size||file.size>6500)throw new LedgerError('VALIDATION_ERROR','請選擇 6,500 bytes 以內的 CSV 或 TSV 檔案。',400);
+        const bytes=await file.arrayBuffer();
+        let text:string;
+        try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+        catch{
+          try{text=new TextDecoder('big5',{fatal:true}).decode(bytes);}
+          catch{throw new LedgerError('VALIDATION_ERROR','請使用 UTF-8 或 Big5 編碼的帳單。',400);}
+        }
+        return {text,plan:await api.portalCardPreview({account,month,csv:text,mapping:null})};
+      },({text,plan})=>{
+        this.csvFile=null;
+        if('columns' in plan)this.csvDraft={text,columns:plan.columns,mapping:{}};
+        else this.csv={text,plan,mapping:null};
+      });
+    }else if(form.id==='card-csv-mapping'&&this.bill&&this.csvDraft){
+      const {account,month}=this.bill,draft=this.csvDraft;
+      const mapping=Object.fromEntries(Object.keys(columnLabels).map(key=>[key,Number(formText(fields,key))])) as Mapping;
+      draft.mapping=mapping;
+      await this.task.read(async()=>{
+        const plan=await api.portalCardPreview({account,month,csv:draft.text,mapping});
+        if('columns' in plan)throw new LedgerError('VALIDATION_ERROR','請核對 CSV 欄位對應。',400);
+        return plan;
+      },plan=>{this.csv={text:draft.text,plan,mapping};this.csvDraft=null;});
     }else if(form.id.startsWith('card-match-')){
       await this.action('match',{line:Number(formText(fields,'line')),transaction:Number(formText(fields,'transaction'))});
     }else if(form.id==='card-refund'&&this.charge){
@@ -80,7 +113,7 @@ export class CardPanel {
                      occurred_at:stamp+(stamp.length===16?':00':'')+'+08:00',note:formText(fields,'note').trim()||null,
                      idempotency_key:newIdempotencyKey()};
       await this.task.write(()=>api.portalCardRefund(request),result=>{
-        this.charge=null;this.bill=null;this.csv=null;this.task.status='已登記退款 #'+result.id+'。';this.changed();
+        this.charge=null;this.bill=null;this.csv=null;this.csvDraft=null;this.csvFile=null;this.task.status='已登記退款 #'+result.id+'。';this.changed();
       });
     }
   }
@@ -91,9 +124,9 @@ export class CardPanel {
     if(action==='import'&&!csv?.plan.replace_available)return;
     const command={account:bill.account,month:bill.month,idempotency_key:newIdempotencyKey(),
                    expected_revision:action==='import'?csv!.plan.proof:bill.revision,
-                   ...(action==='import'?{csv:csv!.text}:extras)};
+                   ...(action==='import'?{csv:csv!.text,...(csv!.mapping?{mapping:csv!.mapping}:{})}:extras)};
     await this.task.write(()=>api.portalCardChange(action,command),result=>{
-      this.bill=result;this.csv=null;
+      this.bill=result;this.csv=null;this.csvDraft=null;
       this.task.status=action==='import'?'帳單明細已匯入。':'帳單已更新。';
     });
   }
@@ -128,6 +161,11 @@ export class CardPanel {
                  [s.open?'截至目前欠款':'結帳時欠款',s.due_amount],['結帳後已抵本期的繳款',s.paid_after_close],
                  ['結帳後已抵本期的退款',s.refunded_after_close],['本期剩餘',s.remaining],['目前帳戶溢繳',s.credit]];
     const preview=this.csv?.plan;
+    const draft=this.csvDraft;
+    const mapping=draft?`<form id="card-csv-mapping" class="portal-edit"><fieldset ${disabled}><legend>對應 CSV 欄位</legend>
+      ${(Object.keys(columnLabels) as (keyof Mapping)[]).map(field=>`<label>${columnLabels[field]}<select class="in" name="${field}" required>
+      <option value="">請選擇欄位</option>${draft.columns.map((label,index)=>`<option value="${index}" ${draft.mapping?.[field]===index?'selected':''}>${index+1} · ${esc(label)}</option>`).join('')}</select></label>`).join('')}
+      <button class="btn">預覽欄位對應</button></fieldset></form>`:'';
     const importPlan=preview?`<h3>帳單匯入預覽</h3><ul class="portal-simple-list">${preview.rows.map(row=>
       `<li><div><b>${esc(row.name)}</b><small>${esc(row.date)} · ${kinds[row.kind]}${row.duplicate?' · 疑似重複':''}</small></div><span>${money(row.amount)}</span></li>`).join('')}</ul>
       ${preview.replace_available?`<button class="btn p" data-a="card-action" data-key="import" ${disabled}>確認匯入帳單</button>`:'<p>請先解除既有配對，再更換本期帳單。</p>'}`:'';
@@ -136,9 +174,10 @@ export class CardPanel {
       ${s.due_amount===null?'<p>設定已核對的期初餘額後，才可推算欠款與應繳金額。</p>':''}</section>
       <section class="card"><h2 class="h2">電子帳單逐筆核對</h2>
       ${bill.finalized?'<p>已完成對帳</p>':`<form id="card-csv" class="portal-edit"><fieldset ${disabled}>
-      <label>帳單 CSV<input class="in" type="file" name="csv" accept=".csv,text/csv" required></label>
-      <p class="sm mu">UTF-8 欄位依序為 date,kind,description,amount。日期填入帳日，kind 用 charge、refund 或 payment，退款和繳款填負數。</p>
-      <button class="btn">預覽匯入帳單</button></fieldset></form>`}${importPlan}
+      <label>帳單 CSV<input class="in" type="file" name="csv" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" ${this.csvFile?'':'required'}></label>
+      ${this.csvFile?`<p>${esc(this.csvFile.name)}</p>`:''}
+      <p class="sm mu">支援 UTF-8、Big5 的 CSV 或 TSV，以及西元或三碼民國日期。欄名可手動對應。刷卡金額為正，退款與繳款為負。</p>
+      <button class="btn">預覽匯入帳單</button></fieldset></form>`}${mapping}${importPlan}
       ${bill.lines.length?`<p>對帳差額 ${money(bill.difference)}</p><ul class="portal-simple-list">${bill.lines.map(line=>this.renderLine(line,disabled)).join('')}</ul>`:''}
       ${bill.finalized?`<button class="btn" data-a="card-action" data-key="reopen" ${commandDisabled}>重新開啟對帳</button>`:
         bill.lines.length?`<button class="btn p" data-a="card-action" data-key="finalize" ${bill.can_finalize?disabled:'disabled'}>完成對帳</button>`:''}</section>`;

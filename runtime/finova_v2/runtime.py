@@ -1,9 +1,14 @@
 """Select the v2 store/projection with unchanged owner, assets and write gate."""
 import os
 import sqlite3
+from datetime import datetime
+from time import monotonic
 
+from finance_core.errors import WriteError
 from finova_v1.gate import WriteGate
 from finova_v1.http import Assets,Server
+from finova_v1.errors import ApiError
+from finova_v1.store import TAIPEI
 from finova_v1.runtime import (StartupError,require_runtime,browser_owner,check_pinned_writer)
 from .store import Store
 from .projection import Projection
@@ -30,6 +35,7 @@ def prepare(*,authority,port,digest_file,assets,database,pinned_writer,marker,ma
 def serve(prepared,flags,emit,*,projection=None):
     port,owner,frontend,store,gate=prepared
     drained=False
+    next_maintenance=0
     with Server(port,owner,frontend,store,gate,projection=projection or Projection()) as server:
         emit(f'FINOVA_READY loopback_port={server.server_port} writes={"on" if gate.enabled() else "off"}')
         try:
@@ -38,6 +44,13 @@ def serve(prepared,flags,emit,*,projection=None):
                     gate.disarm_and_drain()
                     emit('FINOVA_WEB_OFF_DRAINED')
                     drained=True
+                if projection is None and not drained and monotonic()>=next_maintenance:
+                    next_maintenance=monotonic()+60
+                    try:
+                        from finova_bridge.trash_maintenance import tick
+                        tick(store,gate,datetime.now(TAIPEI))
+                    except (ApiError,WriteError,sqlite3.Error,ValueError,OSError):
+                        emit('FINOVA_TRASH_MAINTENANCE_DEFERRED')
                 server.handle_request()
         finally:
             gate.disarm_and_drain()

@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 
 from finance_core.errors import WriteError
-from finova_bridge.web_transaction import create
+from finova_bridge.web_transaction import create,resolve_expense
 from ledger_api.integrity import audit
 from ledger_api.meta import load_metadata
 from finova_v1.errors import ApiError
@@ -40,6 +40,7 @@ class Store(V1Store):
         try:
             with self.reading() as c:
                 from finova_bridge.legacy_expense import _replay
+                parsed=resolve_expense(c,parsed)
                 kind,expense=parsed
                 committed=_replay(c,expense,expense.key.removeprefix('finova:'),kind,getattr(parsed,'tags',()),getattr(parsed,'project',None))
                 if committed is None or committed.ids!=result.ids: raise ValueError('unproved commit')
@@ -50,7 +51,7 @@ class Store(V1Store):
         return {'status':result.status,'transaction':item}
 
     def mutate(self,matched,payload,check_enabled,authorized):
-        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit','organization','cards','fx','planning'):
+        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit','organization','cards','fx','planning','record-extras','obligations'):
             return self.operation(matched,payload,check_enabled,authorized)
         from finova_bridge.lifecycle import mutate
         action,tx_id=matched[1:]
@@ -74,6 +75,11 @@ class Store(V1Store):
             with closing(self._open(write=True)) as c:
                 self._verify_schema(c)
                 now=datetime.now(TAIPEI);request_id=str(uuid.uuid4())
+                if matched[1] in ('record-extras','obligations'):
+                    from finova_bridge import record_extras,obligations
+                    module=record_extras if matched[1]=='record-extras' else obligations
+                    with authorized():
+                        return module.update(c,matched[2],payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                 if matched[1]=='planning':
                     from finova_bridge.planning import mutate
                     with authorized():
@@ -92,6 +98,9 @@ class Store(V1Store):
                     from finova_bridge.organization import prepare,mutate
                     with authorized():
                         check_enabled()
+                        if matched[2]=='schedule':
+                            from finova_bridge.trash_maintenance import save_schedule
+                            return save_schedule(c,payload,now=now,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id},check_enabled=check_enabled)
                         if matched[2]=='preview':
                             with self.reading() as r:result,_=prepare(r,payload,now)
                             check_enabled();return result

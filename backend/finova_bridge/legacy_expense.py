@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from datetime import datetime
+from decimal import Decimal
 import json
 import sqlite3
 from typing import Any, Callable, Mapping
@@ -40,15 +41,14 @@ def _same_json(raw, expected):
 
 
 def _record(expense, key, kind='expense', tag_ids=(), project=None):
-    # This adapter always passes the frozen queue's two-decimal amount to core;
-    # core preserves that spelling in its audit record.
+    # Match the fixed-scale spelling that the owner writer sends to the core.
     amount = expense.amount
     return {'idempotency_key':key, 'timestamp':expense.timestamp,
             'date':expense.timestamp[:10], 'time':expense.timestamp[11:19],
             'transaction_type':kind, 'account_key':expense.account,
             'amount':amount, 'signed_amount':('-' if kind=='expense' else '')+amount,
             'amount_minor':expense.minor, 'signed_amount_minor':expense.minor*(-1 if kind=='expense' else 1),
-            'currency':'TWD', 'category_key':expense.category, 'merchant':expense.merchant,
+            'currency':getattr(expense,'currency','TWD'), 'category_key':expense.category, 'merchant':expense.merchant,
             'note':expense.note or None, 'project_id':project, 'tag_ids':list(tag_ids),
             'transfer_group_id':None, 'transfer_leg':None, 'version':1}
 
@@ -83,15 +83,17 @@ def _native_duplicate(connection, row, raw, expense, key, kind='expense', tag_id
     expected = {'idempotency_key':key, 'timestamp':expense.timestamp,
                 'date':expense.timestamp[:10], 'time':expense.timestamp[11:19],
                 'transaction_type':kind, 'account_key':expense.account,
-                'currency':'TWD', 'category_key':expense.category,
+                'currency':getattr(expense,'currency','TWD'), 'category_key':expense.category,
                 'merchant':expense.merchant, 'note':expense.note or None,
                 'source':'web', 'client':'wealth-dashboard', 'status':'confirmed',
                 'data_quality':'user_entered', 'legacy_md_path':None}
     if any(row[k] != value for k,value in expected.items()):
         raise _conflict()
     try:
-        if (legacy.money_minor(row['amount']) != expense.minor
-                or legacy.money_minor(row['signed_amount']) != expense.minor*(-1 if kind=='expense' else 1)):
+        exponent=getattr(expense,'exponent',2)
+        amount=Decimal(str(row['amount'])).scaleb(exponent)
+        signed=Decimal(str(row['signed_amount'])).scaleb(exponent)
+        if amount!=expense.minor or signed!=expense.minor*(-1 if kind=='expense' else 1):
             raise _conflict()
         stamp = row['created_at']
         if legacy.iso_datetime(stamp).astimezone(legacy.TAIPEI).replace(microsecond=0).isoformat() != stamp:
@@ -141,7 +143,7 @@ def _replay(connection, expense, key, kind='expense', tag_ids=(), project=None):
         raise _conflict()
     _check_v2_columns(connection,row,expense,kind,tag_ids,project)
     if row['idempotency_key'] == expense.key:
-        if kind != 'expense' or tag_ids or project is not None:
+        if kind != 'expense' or tag_ids or project is not None or getattr(expense,'currency','TWD')!='TWD':
             raise _conflict()
         _legacy_duplicate(connection,row,expense)
     else:

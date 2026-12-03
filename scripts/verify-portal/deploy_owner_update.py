@@ -130,6 +130,16 @@ def verify_portal(runtime,writes):
             assert code==(401 if method=='GET' else 403)
             assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
             assert headers['cache-control']=='private, no-store'
+    if (runtime/'finova_bridge/obligations.py').is_file():
+        code,_,body=old.probe('/finance/settings/receivables')
+        assert code==200 and body==(runtime/'dist-ios-pwa/index.html').read_bytes()
+        for path,method in (('record-extras?id=1','GET'),('receipt-photo?id=1&photo=fixture','GET'),
+                            ('obligations','GET'),('reminders','GET'),('trash-schedule','GET'),
+                            ('record-extras/attachment','POST'),('obligations/settle','POST'),('organization/schedule','POST')):
+            code,headers,body=old.probe('/api/ledger/portal/'+path,method)
+            assert code==(401 if method=='GET' else 403)
+            assert json.loads(body)['error']['code']==('AUTH_EXPIRED' if method=='GET' else 'FORBIDDEN')
+            assert headers['cache-control']=='private, no-store'
 
 
 def verify_search_proof(runtime,proof):
@@ -251,6 +261,22 @@ def main():
             assert evidence['phases']>=24
             assert all(evidence['planning'][key] for key in ('budget','rolled_setting','cross_month_add','project_expense','project_excluded',
                 'project_search','manual_goal','linked_goal','recurring_confirmation','recurring_budget_once','logout_locked'))
+    projection=runtime/'finova_v2/projection.py'
+    if projection.is_file() and 'foreign_cashflow=True' in projection.read_text():
+        assert proof['core_tests']>=529
+        for engine in ('chromium','webkit'):
+            evidence=proof['engines'][engine]
+            assert evidence['phases']>=25 and evidence['card_fx']['mapped_headers']
+            assert all(evidence['foreign'][key] for key in ('template','original_amount','original_balance','shortcuts','recurring',
+                'budget','report','bulk_original_amount','bulk_restore','category_budgets','category_relationships','logout_locked'))
+    if (runtime/'finova_bridge/obligations.py').is_file():
+        assert proof['core_tests']>=536
+        for engine in ('chromium','webkit'):
+            evidence=proof['engines'][engine]
+            assert evidence['phases']>=26
+            assert all(evidence['completion'][key] for key in ('metadata','receipt_upload','receipt_read','obligation',
+                'partial_settlement','currency_report','readonly_drilldown','reminder_preferences',
+                'group_purge_preview','schedule_opt_in','logout_locked'))
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     receipt=root/'.finova-integration'/('activation-owner-update-'+stamp);receipt.mkdir(mode=0o700)
     (receipt/'route-before.json').write_text(json.dumps(route,sort_keys=True))

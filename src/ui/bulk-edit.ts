@@ -4,13 +4,15 @@ import {esc} from '../lib/dom';
 import type {Catalog,Transaction} from '../types/ledger';
 import type {TrashItem} from './portal-pages';
 
-type Action='category'|'add-tag'|'remove-tag'|'move'|'delete'|'restore';
+type Action='category'|'add-tag'|'remove-tag'|'project'|'clear-project'|'move'|'delete'|'restore';
 type Inputs={ids:number[];action:Action;value:string};
 type Request=Inputs&{expected_preview:string;idempotency_key:string};
-export type BulkPreview={proof:string;name:string;affected:number;rows:{id:number;date:string;name:string;category:string;changes:boolean;account?:string;amount?:string}[];totals?:{income:string;expense:string}};
+type Cashflow={income:string;expense:string};
+export type BulkPreview={proof:string;name:string;affected:number;rows:{id:number;date:string;name:string;category:string;changes:boolean;account?:string;amount?:string;currency?:string}[];totals?:Cashflow;totals_by_currency?:Record<string,Cashflow>};
 type Service=Pick<typeof api,'portalBulkPreview'|'portalBulkConfirm'>;
-const labels:Record<Action,string>={category:'更換分類','add-tag':'加入標籤','remove-tag':'移除標籤',move:'搬移至帳戶',delete:'刪除所選收支',restore:'復原所選收支'};
-const needsValue=(action:Action)=>action!=='delete'&&action!=='restore';
+const labels:Record<Action,string>={category:'更換分類','add-tag':'加入標籤','remove-tag':'移除標籤',
+  project:'歸入專案','clear-project':'移出專案',move:'搬移至帳戶',delete:'刪除所選收支',restore:'復原所選收支'};
+const needsValue=(action:Action)=>!['delete','restore','clear-project'].includes(action);
 const MAX_SELECTION=50;
 
 export class BulkEditor {
@@ -85,6 +87,13 @@ export class BulkEditor {
         return;
       }
       if(field.checked)this.selected.add(id);else this.selected.delete(id);
+      if(this.action==='move'){
+        this.value='';
+        this.plan=null;
+        this.inputs=null;
+        this.hooks.paint();
+        return;
+      }
     }
     this.plan=null;
     this.inputs=null;
@@ -142,28 +151,35 @@ export class BulkEditor {
 
   render(rows:(Transaction|TrashItem)[],catalog:Catalog|null,disabled:boolean,financial=false){
     const eligible=rows.filter(row=>['expense','income'].includes(row.type)&&
-      ('account' in row?!row.linked_fee&&row.category!==null:row.currency==='TWD'));
+      ('account' in row?!row.linked_fee&&row.category!==null:true));
     const title=this.restoreOnly?'批次復原收支':'批次整理收支';
     if(!eligible.length&&!this.pending&&!this.notice)return '';
     if(!this.open&&!this.pending)return `<button class="btn" data-a="bulk-edit-toggle" ${disabled?'disabled':''}>${title}</button>`;
     const locked=disabled||this.busy||this.previewing||!!this.pending;
+    const rowCurrency=(row:Transaction|TrashItem)=>'account' in row?row.amount.currency:row.currency;
+    const selectedCurrencies=new Set(eligible.filter(row=>this.selected.has(row.id)).map(rowCurrency));
+    const showCurrency=(code:string)=>code==='TWD'?'NT$':esc(code);
     const options=this.action==='category'
       ? (catalog?.categories??[]).filter(cat=>!cat.is_hidden&&cat.kind!=='system').flatMap(cat=>[
         [cat.category_key,cat.name,cat.kind==='income'?'收入':'支出'],
         ...cat.children.filter(child=>!child.is_hidden).map(child=>[child.category_key,`${cat.name} › ${child.name}`,cat.kind==='income'?'收入':'支出']),
       ])
       : this.action==='move'
-        ? (catalog?.accounts??[]).filter(account=>account.can_record&&!account.is_archived&&account.currency==='TWD'&&['cash','bank','stored_value'].includes(account.group)).map(account=>[account.account_key,account.name])
+        ? (catalog?.accounts??[]).filter(account=>account.can_record&&!account.is_archived&&
+          (!selectedCurrencies.size||selectedCurrencies.size===1&&selectedCurrencies.has(account.currency))&&
+          ['cash','bank','stored_value'].includes(account.group)).map(account=>[account.account_key,account.currency==='TWD'?account.name:account.name+' · '+account.currency])
+        : this.action==='project'?(catalog?.projects_active??[]).map(p=>[p.project_id,p.name])
         : (catalog?.tags??[]).map(tag=>[tag.tag_id,tag.name]);
-    const rowsHtml=eligible.map(row=>`<label><input type="checkbox" name="transaction" value="${row.id}" ${this.selected.has(row.id)?'checked':''}>${esc(row.date)} · ${esc(row.merchant||'未命名')}${'account' in row?` · ${esc(row.account.name)}`:''} · ${row.type==='income'?'收入':'支出'} NT$ ${esc('account' in row?row.amount.amount:row.amount)}</label>`).join('');
+    const rowsHtml=eligible.map(row=>`<label><input type="checkbox" name="transaction" value="${row.id}" ${this.selected.has(row.id)?'checked':''}>${esc(row.date)} · ${esc(row.merchant||'未命名')}${'account' in row?` · ${esc(row.account.name)}`:''} · ${row.type==='income'?'收入':'支出'} ${showCurrency(rowCurrency(row))} ${esc('account' in row?row.amount.amount:row.amount)}</label>`).join('');
     const selectedAction=labels[this.action];
-    const available=financial?['category','add-tag','remove-tag','move','delete']:['category','add-tag','remove-tag'];
+    const available=financial?['category','add-tag','remove-tag','move','delete','project','clear-project']:['category','add-tag','remove-tag'];
     const confirmLabel=this.action==='delete'?'確認批次刪除':this.action==='restore'?'確認批次復原':'確認批次整理';
+    const totals=this.plan?.totals_by_currency??(this.plan?.totals?{TWD:this.plan.totals}:{});
     const plan=this.plan?`<section id="bulk-edit-plan" class="portal-preview" aria-label="批次整理確認預覽">
       <p>${selectedAction}${this.plan.name?`：${esc(this.plan.name)}`:''}，影響 ${this.plan.affected} 筆。</p>
-      ${this.plan.totals?`<p>所列異動合計收入 NT$ ${esc(this.plan.totals.income)}、支出 NT$ ${esc(this.plan.totals.expense)}。</p>`:''}
+      ${Object.entries(totals).map(([code,row])=>`<p>所列異動合計收入 ${showCurrency(code)} ${esc(row.income)}、支出 ${showCurrency(code)} ${esc(row.expense)}。</p>`).join('')}
       ${this.action==='delete'?'<p>確認後可在最近刪除於 30 天內復原。</p>':''}
-      <ul>${this.plan.rows.map(row=>`<li>${esc(row.date)} · ${esc(row.name||'未命名')} · ${esc(row.category||'未分類')}${row.account?` · ${esc(row.account)} · NT$ ${esc(row.amount??'')}`:''} · ${row.changes?'會更新':'已符合'}</li>`).join('')}</ul>
+      <ul>${this.plan.rows.map(row=>`<li>${esc(row.date)} · ${esc(row.name||'未命名')} · ${esc(row.category||'未分類')}${row.account?` · ${esc(row.account)} · ${showCurrency(row.currency??'TWD')} ${esc(row.amount??'')}`:''} · ${row.changes?'會更新':'已符合'}</li>`).join('')}</ul>
       <button class="btn p" data-a="bulk-edit-confirm" ${locked||!this.plan.affected?'disabled':''}>${confirmLabel}</button></section>`:'';
     return `<section class="card bulk-edit" aria-label="${title}"><h3>${title}</h3>
       <button class="btn" data-a="bulk-edit-toggle" ${this.pending?'disabled':''}>關閉批次整理</button>
@@ -175,6 +191,7 @@ export class BulkEditor {
         <div class="bulk-edit-rows">${rowsHtml}</div>
         ${this.restoreOnly?'':`<label for="bulk-operation">批次操作</label><select class="in" id="bulk-operation" name="action">${Object.entries(labels).filter(([id])=>available.includes(id)).map(([id,label])=>`<option value="${id}" ${id===this.action?'selected':''}>${label}</option>`).join('')}</select>`}
         ${needsValue(this.action)?`<label for="bulk-value">${selectedAction}</label><select class="in" id="bulk-value" name="value" required><option value="">請選擇</option>${options.map(([id,label,kind])=>`<option value="${esc(id)}" ${id===this.value?'selected':''}>${kind?`[${kind}] `:''}${esc(label)}</option>`).join('')}</select>`:''}
+        ${this.action==='move'&&selectedCurrencies.size>1?'<p role="status">同一批搬移請選擇相同幣別的收支。</p>':''}
         <button class="btn">${this.restoreOnly?'預覽批次復原':'預覽批次整理'}</button>
       </fieldset></form>${plan}</section>`;
   }

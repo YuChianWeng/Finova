@@ -9,7 +9,7 @@ from finova_bridge.web_transaction import choices,parse
 from finova_v1 import store as old
 from finova_v1.history import HistoryReader,capabilities as old_capabilities
 
-SCOPE='supported-twd-owner-transactions'
+SCOPE='supported-owner-transactions'
 TRANSFER_TYPES=('transfer','credit_card_payment')
 
 def read_choices(c): return choices(c,readable=True,cards=True,foreign=True)
@@ -20,7 +20,6 @@ def view(row,meta):
     transfer=row['transaction_type'] in TRANSFER_TYPES
     refund=refund_of(c,row) if c is not None else None
     if (row['transaction_type'] not in ('expense','income',*TRANSFER_TYPES) and refund is None
-            or row['currency']!='TWD' and not transfer and row['fee_of_transaction_id'] is None
             or not 1<=row['id']<=old.SAFE_ID_MAX):
         raise ValueError('unsupported row')
     exponent=meta.exponent(row['currency'])
@@ -32,8 +31,13 @@ def view(row,meta):
         if row[key] is not None and not old.visible_text(row[key],2000):
             raise ValueError('unsupported text')
     tags=[];counterpart=None;fee=None
+    obligation=None
     if c is not None:
-        if not transfer and row['account_key'] not in choices(c,readable=True,cards=refund is not None or row['transaction_type']=='expense',foreign=row['fee_of_transaction_id'] is not None)[0]:raise ValueError('unsupported regular account')
+        if not transfer:
+            account=meta.accounts.get(row['account_key'])
+            if not account or account.currency!=row['currency'] or row['account_key'] not in choices(
+                    c,readable=True,cards=refund is not None or row['transaction_type']=='expense',foreign=True)[0]:
+                raise ValueError('unsupported regular account')
         tags=[dict(r) for r in c.execute('SELECT t.tag_id,t.name FROM tags t JOIN transaction_tags x ON x.tag_id=t.tag_id WHERE x.transaction_id=? ORDER BY t.tag_id',(row['id'],))]
         if row['project_id'] is not None:
             name=c.execute('SELECT name FROM projects WHERE project_id=?',(row['project_id'],)).fetchone()
@@ -43,7 +47,11 @@ def view(row,meta):
         legs=c.execute('SELECT * FROM transactions WHERE transfer_group_id=? ORDER BY id',(row['transfer_group_id'],)).fetchall()
         if len(legs)!=2 or {r['transfer_leg'] for r in legs}!={'out','in'}:raise ValueError('invalid transfer')
         accounts,_=read_choices(c)
-        if any(r['account_key'] not in accounts or r['status']!='confirmed' or r['transaction_type']!=row['transaction_type'] for r in legs):raise ValueError('unsupported transfer')
+        from finova_bridge.obligations import posting
+        obligation=posting(c,row)
+        if any((r['account_key'] not in accounts and not (obligation and r['account_key']=='webdue:'+obligation))
+               or r['status']!='confirmed' or r['transaction_type']!=row['transaction_type'] for r in legs):
+            raise ValueError('unsupported transfer')
         counterpart=next(r for r in legs if r['id']!=row['id'])
         out=next(r for r in legs if r['transfer_leg']=='out')
         fees=c.execute('SELECT * FROM transactions WHERE fee_of_transaction_id=?',(out['id'],)).fetchall()
@@ -53,7 +61,9 @@ def view(row,meta):
     if fee is not None:
         result['transfer']['fee_id']=fee['id']
         result['transfer']['fee_category_key']=fee['category_key']
-    if transfer and (row['currency']!='TWD' or counterpart['currency']!='TWD'):
+    if obligation is not None:
+        result['obligation_id']=obligation
+    elif transfer and (row['currency']!='TWD' or counterpart['currency']!='TWD'):
         active,_=choices(c,cards=True,foreign=True)
         result['transfer_accounts_archived']=any(leg['account_key'] not in active for leg in legs)
     result['linked_fee']=row['fee_of_transaction_id'] is not None
@@ -70,8 +80,8 @@ class Projection:
     parse=staticmethod(parse)
 
     def __init__(self):
-        self.history=HistoryReader(choices=lambda c: choices(c,readable=True,cards=True),view=view,scope=SCOPE,
-                                   types=('expense','income',*TRANSFER_TYPES),context=lambda c:(c,load_metadata(c)),uncategorized_types=TRANSFER_TYPES)
+        self.history=HistoryReader(choices=read_choices,view=view,scope=SCOPE,
+                                   types=('expense','income',*TRANSFER_TYPES),context=lambda c:(c,load_metadata(c)),uncategorized_types=TRANSFER_TYPES,currency=None)
 
     @staticmethod
     def capabilities():
@@ -81,15 +91,15 @@ class Projection:
         data['history']['scope']=SCOPE
         data['features'].update(accounts_write=True,account_balance=True,opening_write=True,reconcile_write=True,advanced_search=True,csv_export=True,merchant_suggestions=True,templates_write=True,account_tools=True,account_cleanup=True,bulk_edit=True,bulk_financial=True,category_structure=True,organization=True)
         data['features'].update(card_statements=True,fx_transfer=True)
-        data['features']['planning']=True
-        data['write_scope']={'types':['expense','income',*TRANSFER_TYPES],'account_groups':['cash','bank','stored_value','credit_card'],'currencies':['TWD']}
+        data['features'].update(planning=True,foreign_cashflow=True,report_currency=True,record_extras=True,obligations=True)
+        data['write_scope']={'types':['expense','income',*TRANSFER_TYPES],'account_groups':['cash','bank','stored_value','credit_card'],
+                             'currencies':['TWD'],'account_currency':True}
         return data
 
     @staticmethod
     def catalog(c):
-        accounts,categories=choices(c,cards=True)
+        accounts,categories=choices(c,cards=True,foreign=True)
         data=LedgerService(c).catalog()
-        data['currencies']=[cur for cur in data['currencies'] if cur['code']=='TWD']
         data['accounts']=[a for a in data['accounts'] if a['account_key'] in accounts]
         for cat in data['categories']:
             cat['icon']=cat['icon'] or old.CATEGORIES.get(cat['category_key'],'in' if cat['kind']=='income' else 'dots')
@@ -99,6 +109,12 @@ class Projection:
         data['categories']=[cat for cat in data['categories'] if cat['category_key'] in categories]
         for field in ('expense_categories','income_categories'):
             data['frequent'][field]=[key for key in data['frequent'][field] if key in categories]
+        for kind in ('expense','income'):
+            latest=c.execute("""SELECT category_key,account_key FROM transactions WHERE transaction_type=?
+                                AND status='confirmed' AND fee_of_transaction_id IS NULL
+                                AND date<=date('now','+8 hours') ORDER BY date DESC,timestamp DESC,id DESC LIMIT 400""",(kind,))
+            data['frequent']['recent_'+kind+'_categories']=list(dict.fromkeys(
+                cat for cat,acc in latest if cat in categories and acc in accounts))[:5]
         data['frequent']['accounts']=[key for key in data['frequent']['accounts'] if key in accounts]
         return data
 

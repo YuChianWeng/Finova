@@ -6,41 +6,45 @@ new draft, not a write endpoint; dates and idempotency keys are never stored.
 import json
 import re
 import unicodedata
-from decimal import Decimal
 
 from finance_core import write as w
 from finance_core.errors import WriteError
 from finance_core.metadata_write import revision,name,KEY
 from ledger_api.money import format_minor
 from finova_v1.errors import ApiError
-from .web_transaction import parse,choices
+from .web_transaction import parse,choices,resolve_expense,account_currency
 
 PREFIX='finova.template.v1:'
 ID=re.compile(r'webtpl:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z')
 LIMIT=50
 FIELDS={'type','amount','currency','account_key','category_key','merchant','note','tag_ids'}
 
-def definition(data,key,now):
-    if type(data) is not dict or set(data)!=FIELDS or data.get('type') not in ('expense','income'):
-        w._invalid('template','範本僅支援台幣收入與支出')
+def definition(c,data,key,now):
+    if type(data) is not dict or set(data) not in (FIELDS,FIELDS|{'project_id'}) or data.get('type') not in ('expense','income'):
+        w._invalid('template','範本僅支援一般收入與支出')
     draft=dict(data)
     if data['amount'] is not None and not isinstance(data['amount'],str):w._invalid('amount','金額須為字串或留空')
-    draft.update(amount=data['amount'] if data['amount'] is not None else '1',idempotency_key=key,occurred_at=now.replace(microsecond=0).isoformat(),project_id=None)
-    try:parsed=parse(draft)
+    draft.update(amount=data['amount'] if data['amount'] is not None else '1',idempotency_key=key,occurred_at=now.replace(microsecond=0).isoformat())
+    try:parsed=resolve_expense(c,parse(draft))
     except ApiError as error:raise WriteError(error.code,error.message,details=error.details) from None
     _,expense=parsed
-    return {'type':data['type'],'amount':format_minor(int(Decimal(expense.amount)*100),2) if data['amount'] is not None else None,
-            'currency':'TWD','account_key':expense.account,'category_key':expense.category,
-            'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(parsed.tags)}
+    return {'type':data['type'],'amount':format_minor(expense.minor,getattr(expense,'exponent',2)) if data['amount'] is not None else None,
+            'currency':data['currency'],'account_key':expense.account,'category_key':expense.category,
+            'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(parsed.tags),
+            **({'project_id':parsed.project} if parsed.project else {})}
 
 def available(c,data):
-    accounts,categories=choices(c)
+    accounts,categories=choices(c,foreign=True)
     if data['account_key'] not in accounts:return '帳戶已封存或目前不支援，請修改範本或恢復帳戶'
+    if account_currency(c,data['account_key'])!=data['currency']:return '帳戶原幣已不同，請重新選擇帳戶並核對金額'
     if data['category_key'] not in categories:return '分類已隱藏或停用，請修改範本或恢復分類'
     cat=c.execute('SELECT kind FROM categories WHERE category_key=?',(data['category_key'],)).fetchone()
     if not cat or cat[0]!=data['type']:return '分類類型不符，請修改範本'
     existing={r[0] for r in c.execute('SELECT tag_id FROM tags')}
     if any(t not in existing for t in data['tag_ids']):return '部分標籤已不存在，請修改範本'
+    if data.get('project_id'):
+        row=c.execute('SELECT status FROM projects WHERE project_id=?',(data['project_id'],)).fetchone()
+        if not row or row[0] in ('closed','archived'):return '原專案目前已結束或封存，請修改範本'
     return None
 
 def stored(c,template_id):
@@ -50,7 +54,9 @@ def stored(c,template_id):
         data=json.loads(row[0])
         if set(data)!={'id','name','template','deleted','updated_at'} or data['id']!=template_id or type(data['deleted']) is not bool:raise ValueError()
         t=data['template']
-        if (type(t) is not dict or set(t)!=FIELDS or t['type'] not in ('expense','income') or t['currency']!='TWD'
+        if (type(t) is not dict or set(t) not in (FIELDS,FIELDS|{'project_id'}) or t['type'] not in ('expense','income')
+                or t.get('project_id') is not None and (t['type']!='expense' or not isinstance(t['project_id'],str))
+                or not isinstance(t['currency'],str) or not re.fullmatch('[A-Z]{3,8}',t['currency'])
                 or not isinstance(data['name'],str) or not isinstance(data['updated_at'],str)
                 or not all(isinstance(t[k],str) for k in ('account_key','category_key','merchant'))
                 or type(t['tag_ids']) is not list or any(not isinstance(x,str) for x in t['tag_ids'])
@@ -74,7 +80,7 @@ def mutate(c,action,body,*,now,origin,check_enabled):
     if not isinstance(body['id'],str) or not ID.fullmatch(body['id']):w._invalid('id','範本識別碼錯誤')
     if action!='create' and (not isinstance(body['expected_revision'],str) or not re.fullmatch('[a-f0-9]{64}',body['expected_revision'])):w._invalid('expected_revision','請重新讀取範本後再修改')
     data=dict(body)
-    if action!='delete':data.update(name=name(body['name']),template=definition(body['template'],body['idempotency_key'],now))
+    if action!='delete':data.update(name=name(body['name']),template=definition(c,body['template'],body['idempotency_key'],now))
     request={'action':action,'body':data};stamp=w._stamp_now(now);org=w._origin({'origin':origin});auditkey='template:'+data['idempotency_key']
     w._begin(c)
     try:

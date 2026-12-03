@@ -41,6 +41,8 @@ CATEGORY_STRUCTURE=(TARGET/'finova_bridge/category_structure.py').exists()
 ORGANIZATION=(TARGET/'finova_bridge/organization.py').exists()
 CARD_FX=(TARGET/'finova_bridge/card_statements.py').exists()
 PLANNING=(TARGET/'finova_bridge/planning.py').exists()
+COMPLETION=(TARGET/'finova_bridge/obligations.py').is_file()
+FOREIGN=PLANNING and 'foreign_cashflow=True' in (TARGET/'finova_v2/projection.py').read_text()
 ACCOUNT_DELETE=(TARGET/'finova_bridge/account_delete.py').exists()
 BULK_EDIT=(TARGET/'finova_bridge/bulk_edit.py').exists()
 BULK_FINANCIAL=BULK_EDIT and 'bulk_financial=True' in (TARGET/'finova_v2/projection.py').read_text()
@@ -104,7 +106,7 @@ def browser(run, engine, phase, edge, peer, credential, **options):
            'TMPDIR':str(run),'PLAYWRIGHT_BROWSERS_PATH':'/ms-playwright','XDG_DATA_HOME':str(home/'.local/share'),
            'XDG_CONFIG_HOME':str(home/'.config'),'XDG_CACHE_HOME':str(home/'.cache')}
     p = subprocess.run(['/usr/bin/node',str(SUITE/'portal_ui.cjs')], input=json.dumps(doc), cwd=run,
-                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch','efficiency-batch','account-tools-batch','account-cleanup-batch','card-fx-batch','planning-batch') else 83)
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=150 if phase in ('daily-batch','accounts-batch','efficiency-batch','account-tools-batch','account-cleanup-batch','card-fx-batch','planning-batch','foreign-batch','completion-batch') else 83)
     if p.returncode or p.stderr:
         if SCREENS.is_dir():
             (SCREENS/'transport-error.json').write_text(json.dumps(edge.capture))
@@ -173,7 +175,7 @@ def suite(rp, f, root, engine, mode):
                     return 'absent' if value is None else 'null' if value == 'null' else 'exact' if value == exact else 'local-peer' if value.startswith(own+'/') else 'other'
                 rec = {'path':path if path in (f.LOGIN, f.LOGOUT, f.SESSION, f.TX, f.CAT, f.API+'capabilities', f.API+'history', '/during-login')
                                              else path if path.startswith(f.API+'portal/') else 'detail' if re.fullmatch(re.escape(f.TX)+r'/[1-9]\d*',path) else 'other',
-                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'bounded-search' if path in (f.API+'portal/search',f.API+'portal/export') else 'bounded-suggestions' if path==f.API+'portal/suggestions' else 'bounded-balances' if path==f.API+'portal/balance-series' else 'card-cycle' if path==f.API+'portal/card-statement' else 'budget-month' if path==f.API+'portal/budget' else 'other', 'method':self.command,'status':code,
+                     'query':query if query in ('','limit=25&types=expense') else 'bounded-history' if path==f.API+'history' else 'bounded-report' if path==f.API+'portal/report' else 'bounded-search' if path in (f.API+'portal/search',f.API+'portal/export') else 'bounded-suggestions' if path==f.API+'portal/suggestions' else 'bounded-balances' if path==f.API+'portal/balance-series' else 'card-cycle' if path==f.API+'portal/card-statement' else 'budget-month' if path==f.API+'portal/budget' else 'record-query' if path in (f.API+'portal/record-extras',f.API+'portal/receipt-photo',f.API+'portal/project-detail') else 'other', 'method':self.command,'status':code,
                      'origin':shape(self.headers.get('Origin'),own), 'referer':shape(self.headers.get('Referer'),own+'/'),
                      'site':self.headers.get('Sec-Fetch-Site'), 'csrf':self.headers.get('X-Ledger-CSRF') == '1',
                      'cookie':'Cookie' in self.headers, 'authorization':'Authorization' in self.headers, 'tls':self.connection.version()}
@@ -247,13 +249,13 @@ def suite(rp, f, root, engine, mode):
             opts = [x for x in rows if x['method']=='OPTIONS']
             assert len(rows)==len(posts)+len(gets)+len(opts), 'method_surface'
             assert all(not x['cookie'] and x['tls'] in ('TLSv1.2','TLSv1.3') for x in rows), 'cookie_tls'
-            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or BULK_EDIT and re.fullmatch(f.API+r'portal/bulk-edit/(preview|confirm)',x['path']) or CATEGORY_STRUCTURE and x['path']==f.API+'portal/categories/structure' or PLANNING and re.fullmatch(f.API+r'portal/planning/(budget|budget-remove|project|project-budget|project-budget-remove|goal|goal-entry|rule|rule-confirm|rule-skip)',x['path']) or CARD_FX and re.fullmatch(f.API+r'portal/(?:cards/(?:refund|preview|import|match|unmatch|ignore|finalize|reopen)|fx/(?:preview|confirm|account))',x['path']) or ORGANIZATION and re.fullmatch(f.API+r'portal/organization/(preview|confirm)',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
+            assert all((x['path'] in (f.LOGIN,f.LOGOUT,f.TX) or re.fullmatch(f.API+r'portal/transactions/[1-9]\d*/(update|delete|restore)',x['path']) or ACCOUNTS and re.fullmatch(f.API+r'portal/(?:accounts/(?:create|update)|(?:opening|reconcile)/(?:preview|confirm))',x['path']) or CLEANUP and re.fullmatch(f.API+r'portal/account-cleanup/(preview|confirm)',x['path']) or BULK_EDIT and re.fullmatch(f.API+r'portal/bulk-edit/(preview|confirm)',x['path']) or CATEGORY_STRUCTURE and x['path']==f.API+'portal/categories/structure' or PLANNING and re.fullmatch(f.API+r'portal/planning/(budget|budget-remove|project|project-budget|project-budget-remove|goal|goal-entry|reminder-settings|rule|rule-confirm|rule-skip)',x['path']) or CARD_FX and re.fullmatch(f.API+r'portal/(?:cards/(?:refund|preview|import|match|unmatch|ignore|finalize|reopen)|fx/(?:preview|confirm|account))',x['path']) or ORGANIZATION and re.fullmatch(f.API+r'portal/organization/(preview|confirm|schedule)',x['path']) or COMPLETION and re.fullmatch(f.API+r'portal/(?:record-extras/(?:edit|attachment|remove-attachment)|obligations/(?:open|settle|reverse))',x['path']) or ACCOUNT_TOOLS and re.fullmatch(f.API+r'portal/(?:opening-batch/(preview|confirm)|accounts/impact)',x['path']) or EFFICIENCY and re.fullmatch(f.API+r'portal/templates/(create|update|delete)',x['path']) or DAILY and (x['path']==f.API+'portal/transfers' or re.fullmatch(f.API+r'portal/(categories|tags)/(create|update|delete)',x['path']))) and x['query']=='' and x['origin']=='exact' and
                        x['site']=='same-origin' and x['csrf'] and x['referer'] in ('exact','absent') and x['authorization']==(x['path']!=f.LOGIN) for x in posts), 'exact_origin_posts'
             actual_posts=[x['status'] for x in posts if x['path']==f.TX]
             assert actual_posts == expected_posts, 'expected_browser_posts_'+phase+'_'+str(actual_posts).replace(' ','').replace('[','').replace(']','').replace(',','_')
             assert all(x['status']==200 or phase in ('portal-batch','daily-batch','accounts-batch') and x['status'] in (400,409) for x in posts if x['path']!=f.TX)
             assert gets and all((x['path'] in (f.SESSION,f.CAT,f.TX,f.API+'capabilities',f.API+'history','detail') or x['path'].startswith(f.API+'portal/')) and
-                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='bounded-search' if x['path'] in (f.API+'portal/search',f.API+'portal/export') else x['query']=='bounded-suggestions' if x['path']==f.API+'portal/suggestions' else x['query']=='bounded-balances' if x['path']==f.API+'portal/balance-series' else x['query']=='card-cycle' if x['path']==f.API+'portal/card-statement' else x['query']=='budget-month' if x['path']==f.API+'portal/budget' else x['query']=='') and
+                                (x['query'] in ('','limit=25&types=expense') if x['path']==f.TX else x['query']=='bounded-history' if x['path']==f.API+'history' else x['query']=='bounded-report' if x['path']==f.API+'portal/report' else x['query']=='bounded-search' if x['path'] in (f.API+'portal/search',f.API+'portal/export') else x['query']=='bounded-suggestions' if x['path']==f.API+'portal/suggestions' else x['query']=='bounded-balances' if x['path']==f.API+'portal/balance-series' else x['query']=='card-cycle' if x['path']==f.API+'portal/card-statement' else x['query']=='budget-month' if x['path']==f.API+'portal/budget' else x['query']=='record-query' if x['path'] in (f.API+'portal/record-extras',f.API+'portal/receipt-photo',f.API+'portal/project-detail') else x['query']=='') and
                                 x['origin']==x['referer']=='absent' and x['authorization'] and not x['csrf'] for x in gets), 'read_scope'
             if peer_options:
                 assert len(opts)==1 and opts[0]['status']==403 and opts[0]['path']==f.TX and not opts[0]['authorization'], 'sibling_preflight'
@@ -595,7 +597,7 @@ def suite(rp, f, root, engine, mode):
                     c.execute("INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,is_debt,opening_date,opening_balance_minor,statement_day,due_day,created_at,updated_at) VALUES('PCard','合成信用卡','credit_card','credit_card','TWD','living',1,?,0,?,5,?,?)",(opening.isoformat(),close.day,stamp,stamp))
                 f.arm(run)
                 with fixture_app(run,edge,f):
-                    ui(run,'card-fx-batch',cred,[200],cardFixture={'close':close.isoformat(),'opening':opening.isoformat(),'today':now.date().isoformat()})
+                    ui(run,'card-fx-batch',cred,[200],cardFixture={'close':close.isoformat(),'opening':opening.isoformat(),'today':now.date().isoformat(),'mapped':FOREIGN})
                 with closing(sqlite3.connect(db)) as c:
                     assert c.execute("SELECT transaction_type,signed_amount_minor FROM transactions WHERE account_key='PCard' ORDER BY id").fetchall()==[
                         ('expense',-10000),('adjustment',3000),('credit_card_payment',3000),('credit_card_payment',4000)]
@@ -636,6 +638,73 @@ def suite(rp, f, root, engine, mode):
                     assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok' and c.execute('PRAGMA foreign_key_check').fetchall()==[]
                 report['sqlite']['planning']={'budget_rows':2,'project_expenses':1,'goals':2,'goal_entries':2,
                                               'confirmed_occurrences':1,'planning_audits':10}
+
+        def foreign_case():
+            assert FOREIGN
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                now=datetime.now(f.TAIPEI)
+                stamp=now.replace(microsecond=0).isoformat()
+                today=now.date().isoformat()
+                opening=(now.date()-timedelta(days=40)).isoformat()
+                with closing(sqlite3.connect(db)) as c,c:
+                    c.execute("""INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,
+                        opening_date,opening_balance_minor,created_at,updated_at) VALUES
+                        ('RUSD','合成美元日常','other','bank','USD','living',?,5000,?,?)""",(opening,stamp,stamp))
+                    c.executemany("""INSERT INTO categories(category_key,display_name,kind,parent_category,created_at,updated_at)
+                        VALUES(?,?,'expense',?,?,?)""",[(key,name,parent,stamp,stamp) for key,name,parent in
+                        [('RSource','合成舊主分類',None),('RTarget','合成新主分類',None),('RLeaf','合成子分類','RSource')]])
+                    c.execute("INSERT INTO category_aliases VALUES('合成別名','RSource',?)",(stamp,))
+                    c.executemany("""INSERT INTO budgets(budget_id,category_key,currency,amount_minor,effective_from,created_at,updated_at)
+                        VALUES(?,?,'USD',?,?,?,?)""",[(key,key,amount,today[:7],stamp,stamp) for key,amount in
+                        [('RSource',3450),('RTarget',5175)]])
+                f.arm(run)
+                with fixture_app(run,edge,f):
+                    ui(run,'foreign-batch',cred,[200],foreignFixture={'today':today})
+                with closing(sqlite3.connect(db)) as c:
+                    rows=c.execute("""SELECT transaction_type,currency,amount_minor,version FROM transactions
+                                      WHERE account_key='RUSD' ORDER BY id""").fetchall()
+                    assert rows==[('expense','USD',1234,2),('expense','USD',425,1)]
+                    assert c.execute("SELECT parent_category FROM categories WHERE category_key='RLeaf'").fetchone()==('RTarget',)
+                    assert c.execute("SELECT category_key FROM category_aliases WHERE alias='合成別名'").fetchone()==('RTarget',)
+                    assert c.execute("SELECT category_key,amount_minor FROM budgets").fetchall()==[('RTarget',5175)]
+                    assert c.execute("SELECT COUNT(*) FROM transactions_trash").fetchone()==(0,)
+                    assert c.execute('PRAGMA integrity_check').fetchone()==('ok',) and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['foreign']={'original_minor_units':[1234,425],'bulk_version':2,'child_alias_moved':True,
+                                             'budget_retained':True,'trash_empty':True}
+
+        def completion_case():
+            with tempfile.TemporaryDirectory(dir=root,prefix='v1-replay-') as temp:
+                run=Path(temp);db,cred,_=read_fixture(run,f,engine)
+                migrate_fixture(run,f)
+                now=datetime.now(f.TAIPEI)
+                stamp=now.replace(microsecond=0).isoformat()
+                opening=(now.date()-timedelta(days=40)).isoformat()
+                with closing(sqlite3.connect(db)) as c,c:
+                    c.execute("""INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,bucket,
+                        opening_date,opening_balance_minor,created_at,updated_at) VALUES
+                        ('SUSD','合成美元銀行','other','bank','USD','living',?,5000,?,?)""",(opening,stamp,stamp))
+                f.arm(run)
+                with fixture_app(run,edge,f):
+                    ui(run,'completion-batch',cred,[200],completionFixture={'today':now.date().isoformat()})
+                with closing(sqlite3.connect(db)) as c:
+                    assert c.execute("SELECT transaction_type,currency,amount_minor FROM transactions WHERE account_key='SUSD' ORDER BY id").fetchall()==[
+                        ('expense','USD',368),('transfer','USD',1245),('transfer','USD',510)]
+                    assert c.execute("SELECT count(*) FROM raw_events WHERE event_type='finance_obligation'").fetchone()==(2,)
+                    assert c.execute("SELECT count(*) FROM raw_events WHERE event_type='finance_record_extras'").fetchone()==(2,)
+                    assert c.execute("SELECT count(*) FROM meta WHERE key LIKE 'finova.receipt-photo.v1:%'").fetchone()==(1,)
+                    assert c.execute('PRAGMA integrity_check').fetchone()==('ok',) and c.execute('PRAGMA foreign_key_check').fetchall()==[]
+                report['sqlite']['completion']={'expenses':1,'obligation_movements':2,'receipt_photos':1,'record_metadata_changes':2}
+
+        if mode=='completion':
+            completion_case()
+            return report
+
+        if mode=='foreign':
+            foreign_case()
+            card_fx_case()
+            return report
 
         if mode=='planning':
             planning_case()
@@ -886,6 +955,8 @@ def suite(rp, f, root, engine, mode):
             if CLEANUP:cleanup_case()
             if CARD_FX:card_fx_case()
             if PLANNING:planning_case()
+            if FOREIGN:foreign_case()
+            if COMPLETION:completion_case()
             operator_case()
         return report
 
@@ -895,7 +966,7 @@ def main():
     assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
     assert re.search(r'^CapEff:\s+0+$',Path('/proc/self/status').read_text(),re.M)
     engine, mode = sys.argv[1:]
-    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts','search','efficiency','account-tools','cleanup','card-fx','planning')
+    assert engine in ('chromium','webkit') and mode in ('red','full','history','operator','daily','accounts','search','efficiency','account-tools','cleanup','card-fx','planning','foreign','completion')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir='/tmp',prefix='finova-portal-') as temp:
         root = Path(temp)

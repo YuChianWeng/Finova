@@ -28,7 +28,7 @@ AUTH = {PREFIX + 'session': 'GET', PREFIX + 'login': 'POST', PREFIX + 'logout': 
 SHELL = frozenset({'/finance/','/finance/new','/finance/accounts','/finance/transactions',
                    '/finance/reports','/finance/settings','/finance/settings/trash','/finance/settings/categories','/finance/settings/tags','/finance/settings/templates',
                    '/finance/settings/accounts','/finance/settings/accounts/tools','/finance/settings/accounts/cleanup','/finance/settings/accounts/opening','/finance/reconcile',
-                   '/finance/settings/card-statements','/finance/settings/exchange','/finance/planning'})
+                   '/finance/settings/card-statements','/finance/settings/exchange','/finance/settings/receivables','/finance/planning'})
 REQUEST_LINE = re.compile(rb'([A-Z]{1,16}) ([\x21-\x7e]{1,2048}) HTTP/1\.1\r\n')
 PATH = re.compile(r'/[A-Za-z0-9_./-]{0,300}', re.ASCII)
 HEADER = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$%&'*+.^`|~-]{0,63}", re.ASCII)
@@ -139,12 +139,12 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request()
         return HeaderMap(values)
 
-    def _body(self, headers):
+    def _body(self, headers, *, maximum=MAX_BODY):
         length = headers.get('Content-Length', '')
         if not LENGTH.fullmatch(length):
             raise bad_request()
         n = int(length)
-        if n > MAX_BODY:
+        if n > maximum:
             raise ApiError('VALIDATION_ERROR', '請求內容超過上限', status=413)
         raw = self.rfile.read(n)
         if len(raw) != n:
@@ -229,7 +229,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise router_not_found()
             owner.authenticate(headers)
             self.server.gate.check()  # reject before body/DB when off
-            _, payload = self._body(headers)
+            maximum=96*1024 if portal==('write','record-extras','attachment') else MAX_BODY
+            _, payload = self._body(headers,maximum=maximum)
             parsed = None if portal else self.server.projection.parse(payload)
             try:
                 with self.server.gate.admit() as enabled:

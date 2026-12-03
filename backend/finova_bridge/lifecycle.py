@@ -5,7 +5,7 @@ import json
 from finance_core import write
 from finova_v1.errors import ApiError,router_not_found
 from finova_v1.store import SAFE_ID_MAX,TAIPEI
-from .web_transaction import choices,parse
+from .web_transaction import choices,parse,resolve_expense,account_currency
 from . import card_book
 
 
@@ -30,11 +30,15 @@ def subject(c,tx_id,*,trash=False,now=None,allow_fee=False):
     if row['fee_of_transaction_id'] is not None and not allow_fee:
         raise ApiError('VALIDATION_ERROR','手續費請從原轉帳整組修改、刪除或復原')
     if row['transaction_type'] in ('transfer','credit_card_payment'):
+        from .obligations import posting
+        obligation=posting(c,row)
         if not row['transfer_group_id']:raise ApiError('VALIDATION_ERROR','舊轉帳未有完整配對，請先核對')
         if trash:
             legs=[json.loads(r[0]) for r in c.execute('SELECT row_json FROM transactions_trash WHERE transfer_group_id=?',(row['transfer_group_id'],))]
         else:legs=[dict(r) for r in c.execute('SELECT * FROM transactions WHERE transfer_group_id=?',(row['transfer_group_id'],))]
-        if len(legs)!=2 or {r['transfer_leg'] for r in legs}!={'out','in'} or any(r['account_key'] not in accounts or r['status']!='confirmed' or r['transaction_type']!=row['transaction_type'] for r in legs):
+        if len(legs)!=2 or {r['transfer_leg'] for r in legs}!={'out','in'} or any(
+                (r['account_key'] not in accounts and not (obligation and r['account_key']=='webdue:'+obligation))
+                or r['status']!='confirmed' or r['transaction_type']!=row['transaction_type'] for r in legs):
             raise ApiError('VALIDATION_ERROR','轉帳配對不完整或包含未開放帳戶')
         if trash:
             out=next(r for r in legs if r['transfer_leg']=='out')
@@ -44,9 +48,9 @@ def subject(c,tx_id,*,trash=False,now=None,allow_fee=False):
     elif card_book.refund_of(c,row) is not None:
         card_book.card_account(c,row['account_key'],archived=True)
     elif (row['transaction_type'] not in ('income','expense') or row['category_key'] not in categories or row['transfer_group_id'] is not None
-          or row['currency']!='TWD' and not (allow_fee and row['fee_of_transaction_id'] is not None)
-          or row['currency']=='TWD' and row['account_key'] not in choices(c,readable=True,cards=row['transaction_type']=='expense')[0]):
-        raise ApiError('VALIDATION_ERROR','本版只可修正已開放的台幣收支或完整轉帳')
+          or row['account_key'] not in choices(c,readable=True,cards=row['transaction_type']=='expense',foreign=True)[0]
+          or account_currency(c,row['account_key'])!=row['currency']):
+        raise ApiError('VALIDATION_ERROR','只可修正已開放帳戶的收支或完整轉帳')
     return row
 
 
@@ -65,24 +69,37 @@ def mutate(c,action,tx_id,payload,*,now,check_enabled,authorized,request_id):
     def guard(conn):
         check_enabled()
         row=subject(conn,tx_id,trash=action=='restore',now=now)
+        from .obligations import posting
+        if posting(conn,row):
+            raise ApiError('VALIDATION_ERROR','請從應收應付頁核對或沖回款項')
         card_book.protect_lifecycle(conn,row,action,payload.get('patch',{}))
         if action=='update' and row['transaction_type'] not in ('transfer','credit_card_payment'):
             # Apply the original field validation to the resulting full body;
             # the core independently validates the patch and category kind.
             data={'idempotency_key':'web:00000000-0000-4000-8000-000000000000',
-                  'type':row['transaction_type'],'currency':'TWD','amount':str(row['amount']),
+                  'type':row['transaction_type'],'currency':row['currency'],'amount':str(row['amount']),
                   'occurred_at':row['timestamp'],'account_key':row['account_key'],
                   'category_key':row['category_key'],'merchant':row['merchant'],'note':row['note'],'project_id':row['project_id'] if row['transaction_type']=='expense' else None}
             data.update(payload['patch'])
-            draft=parse(data)
+            if row['currency']!='TWD' and 'amount' not in payload['patch']:
+                from ledger_api.money import exact_minor,format_minor
+                from .planning import exponent
+                precision=exponent(conn,row['currency'])
+                minor=exact_minor(row['amount_minor'],row['amount'],precision)
+                if minor is None:
+                    raise ApiError('VALIDATION_ERROR','原紀錄金額無法核對')
+                data['amount']=format_minor(minor,precision)
+            draft=resolve_expense(conn,parse(data))
             if set(payload['patch'])=={'project_id'} and draft.project==row['project_id']:
                 raise ApiError('VALIDATION_ERROR','專案歸屬沒有變更')
             if draft.project is not None and (draft.project!=row['project_id'] or draft.expense.timestamp!=row['timestamp']):
                 from .planning import membership
                 membership(conn,draft.project,draft.expense.timestamp)
-            accounts,categories=choices(conn,cards=row['transaction_type']=='expense')
+            accounts,categories=choices(conn,cards=row['transaction_type']=='expense',foreign=True)
             if data['account_key'] not in accounts or data['category_key'] not in categories and data['category_key']!=row['category_key']:
                 raise ApiError('VALIDATION_ERROR','請選擇本版已開放的帳戶與分類')
+            if account_currency(conn,data['account_key'])!=row['currency']:
+                raise ApiError('VALIDATION_ERROR','請選擇同幣別帳戶，保留原幣金額')
         elif action=='update':
             from .web_transfer import prepare as transfer_prepare,parse as transfer_parse
             legs=[dict(r) for r in conn.execute('SELECT * FROM transactions WHERE transfer_group_id=?',(row['transfer_group_id'],))]

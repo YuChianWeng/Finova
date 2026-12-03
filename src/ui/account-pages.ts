@@ -7,7 +7,8 @@ export type ManagedAccount={id:string;name:string;group:string;archived:boolean;
   statement_day:number|null;due_day:number|null;credit_limit:string|null;series:{date:string;amount:string|null}[];
   snapshot:{snapshot_date:string;snapshot_time:string;amount:string|null;currency:string}|null;
   reconciliations:{reconciliation_id:string;as_of:string;actual:string;computed:string;diff:string;resolution:string;note:string;adjustment_transaction_id:number|null}[]};
-export type AccountsData={accounts:ManagedAccount[];as_of:string;notice:string};
+export type AccountsData={accounts:ManagedAccount[];as_of:string;notice:string;
+  foreign_accounts?:{id:string;name:string;currency:string;decimals:number;balance:string|null}[]};
 export type AccountDraft=Record<string,string>;
 const groups:Record<string,string>={cash:'現金',bank:'銀行',stored_value:'儲值',credit_card:'信用卡'};
 const amount=(v:string|null)=>v===null?'尚未確認':fmt(v,'TWD');
@@ -21,7 +22,11 @@ const recovery=(uncertain:boolean,busy:boolean)=>uncertain?`<p role="alert">尚�
 export function accountsPage(data:AccountsData|null,selected:string|null,message:string,online:boolean){
   if(!data)return `<section class="card"><h2 class="h2">帳戶總覽</h2>${banner(message||'正在讀取帳戶…')}<button class="btn" data-a="account-refresh" ${online?'':'disabled'}>重新讀取帳戶</button></section>`;
   const a=data.accounts.find(x=>x.id===selected)??data.accounts[0];
-  return `<section class="acc-hero"><span class="eyebrow">收支帳本 · TWD</span><h2>帳戶與餘額</h2><p class="mu">${esc(data.notice)}</p><div class="portal-actions">${link('/settings/accounts','管理帳戶')}${link('/settings/accounts/tools','批次期初與帳戶工具')}${link('/settings/accounts/cleanup','刪除／合併與復原')}${link('/settings/accounts/opening','設定期初')}${link('/reconcile','對帳')}<button class="btn" data-a="account-refresh" ${online?'':'disabled'}>更新餘額</button></div><p class="xs mu">計算截至 ${esc(data.as_of.replace('T',' ').slice(0,19))}（台北）</p></section>${banner(message)}
+  const foreign=data.foreign_accounts??[];
+  const original=foreign.length?`<section class="card" aria-label="外幣帳戶餘額"><h2 class="h2">外幣帳戶餘額</h2><ul class="portal-simple-list">${foreign.map(row=>
+    `<li><div><b>${esc(row.name)}</b><small>${esc(row.currency)} · ${row.balance===null?'餘額待核對':esc(row.balance)}</small></div>
+    <button class="btn sm" data-a="ios-history-open" data-key="${esc(row.id)}" data-currency="${esc(row.currency)}" ${online?'':'disabled'}>查詢收支</button></li>`).join('')}</ul></section>`:'';
+  return `<section class="acc-hero"><span class="eyebrow">收支帳本</span><h2>帳戶與餘額</h2><p class="mu">${esc(data.notice)}</p><div class="portal-actions">${link('/settings/accounts','管理帳戶')}${link('/settings/accounts/tools','批次期初與帳戶工具')}${link('/settings/accounts/cleanup','刪除／合併與復原')}${link('/settings/accounts/opening','設定期初')}${link('/reconcile','對帳')}<button class="btn" data-a="account-refresh" ${online?'':'disabled'}>更新餘額</button></div><p class="xs mu">計算截至 ${esc(data.as_of.replace('T',' ').slice(0,19))}（台北）</p></section>${banner(message)}${original}
     <div class="accw ios-accounts-layout"><section class="card" aria-label="帳戶列表">${data.accounts.map(x=>`<button class="acc-row" data-a="account-select" data-key="${esc(x.id)}" aria-pressed="${x.id===a?.id}"><span class="cat-ic">${ic('wallet')}</span><span class="tx-m"><b>${esc(x.name)}</b><span class="tx-s">${groups[x.group]}${x.archived?' · 已封存':''}</span></span><span class="num">${amount(x.amount)}</span></button>`).join('')||'<p>目前沒有可管理的生活台幣帳戶。</p>'}</section>
     <div>${a?`<section class="card"><h2 class="h2">${esc(a.name)}</h2><p class="amt num">${amount(a.amount)}</p><p class="mu">${a.amount===null?esc(a.reason):'帳面餘額 · 依已確認期初與帳本紀錄計算'}</p><p class="sm">期初：${a.opening_date?esc(a.opening_date)+' 00:00 前 · '+amount(a.opening_amount):'未設定'}</p>
       ${a.group==='credit_card'?`<p>結帳日 ${a.statement_day??'未設定'} · 繳款日 ${a.due_day??'未設定'} · 額度 ${amount(a.credit_limit)}</p><p class="xs mu">欠款為負數；繳款增加餘額。帳單金額及刷卡記帳接續開放。</p>`:''}

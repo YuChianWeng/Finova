@@ -94,7 +94,10 @@ export async function openEntry(o: { id?: number; copy?: boolean; type?: Kind; p
     if (!app.catalog) return;
     E = o.copy && o.prefill ? {...blank(),...o.prefill,key:newIdempotencyKey(),target:'page',mode:'new',date:today(),time:nowTime(),busy:false,pick:null} : { ...blank(o.type), target: "page" };
     const a = accOpt(o.prefill?.acc);
-    if (a?.can_record && privateGroups().includes(a.group) && a.currency === "TWD" && !a.is_archived) E.acc = a.account_key;
+    if (a?.can_record && privateGroups().includes(a.group) && !a.is_archived && (a.group!=='credit_card'||E.type==='expense')) {
+      E.acc = a.account_key;
+      E.cur = a.currency;
+    }
     renderEntry(false);
     return;
   }
@@ -282,14 +285,27 @@ function picker(): string {
   return `<div class="pick"><div class="pick-h"><button class="btn sm g" data-a="e-pick-back">${ic("chev-l", "s")}返回</button><b>${title}</b>${p === "tags" ? `<button class="btn sm p" data-a="e-pick-back">完成</button>` : "<span></span>"}</div><div class="pick-l" role="group" aria-label="${esc(title)}">${list}</div></div>`;
 }
 
+function categoryShortcuts(): string {
+  const e=E!,catalog=app.catalog;
+  if (!IOS_PWA || !catalog || e.type==='transfer' || !privatePolicy?.features.foreign_cashflow) return '';
+  const recent=catalog.frequent['recent_'+e.type+'_categories' as 'recent_expense_categories'|'recent_income_categories']??[];
+  const frequent=catalog.frequent[e.type==='expense'?'expense_categories':'income_categories'];
+  return ([['最近使用',recent],['常用分類',frequent.slice(0,5)]] as const).map(([name,keys])=>{
+    const choices=keys.filter(key=>findCat(key)?.kind===e.type);
+    if (!choices.length) return '';
+    return `<div><p class="eyebrow">${name}</p><div class="portal-actions" role="group" aria-label="${name}">${choices.map(key=>
+      `<button class="btn sm" data-a="e-cat" data-v="${esc(key)}" aria-pressed="${e.cat===key}" aria-label="${name}：${esc(catLabel(key))}">${esc(catLabel(key))}</button>`).join('')}</div></div>`;
+  }).join('');
+}
+
 function bodyHTML(): string {
   const e = E!;
   const formErr = e.formErr || app.authExpired ? `<div class="callout warn" role="alert">${ic("alert")}<div>${esc(e.formErr ?? '登入已過期，請重新登入；表單內容仍保留')}${app.authExpired ? ` <button class="link" data-a="relogin">重新登入</button>` : ''}${e.retryable ? ` <button class="link" data-a="e-save">重試</button>` : ""}</div></div>` : "";
   if (e.pick) return formErr + picker();
   if (isSoon(e.tab)) return formErr + tabs() + soonPanel(e.tab);
-  const cat = e.type === "transfer" ? "" : `<div class="fld">${catGrid()}${errP("cat")}</div>`;
+  const cat = e.type === "transfer" ? "" : `<div class="fld">${catGrid()}${categoryShortcuts()}${errP("cat")}</div>`;
   const note = `<div class="fld"><label class="vh" for="e-note">備註</label><textarea id="e-note" class="in note-in" rows="2" maxlength="200" placeholder="備註">${esc(e.note)}</textarea>${errP("note")}</div>`;
-  if (IOS_PWA) return formErr + (privateIncome() ? tabs() : '') + `<div class="ios-entry-kind"><b>${e.type==='transfer'?'轉帳／繳卡費':e.type==='income'?'收入':'支出'} · TWD</b></div>`+cat+amountBlock()+fields()+note+(privateTemplates()?`<div class="portal-actions"><button class="btn" data-a="entry-template-list" ${!app.online?'disabled':''}>常用範本</button>${e.type!=='transfer'?`<button class="btn" data-a="entry-template-save" ${!app.online?'disabled':''}>將表單存成範本</button>`:''}</div>`:'')+`<button class="btn wide" data-a="e-save" data-again="1" ${e.busy?'disabled':''}>${ic('plus','s')} 儲存並再記一筆</button>`;
+  if (IOS_PWA) return formErr + (privateIncome() ? tabs() : '') + `<div class="ios-entry-kind"><b>${e.type==='transfer'?'轉帳／繳卡費':e.type==='income'?'收入':'支出'} · ${esc(e.type==='transfer'?accOpt(e.acc)?.currency??e.cur:e.cur)}</b></div>`+cat+amountBlock()+fields()+note+(privateTemplates()?`<div class="portal-actions"><button class="btn" data-a="entry-template-list" ${!app.online?'disabled':''}>常用範本</button>${e.type!=='transfer'?`<button class="btn" data-a="entry-template-save" ${!app.online?'disabled':''}>將表單存成範本</button>`:''}</div>`:'')+`<button class="btn wide" data-a="e-save" data-again="1" ${e.busy?'disabled':''}>${ic('plus','s')} 儲存並再記一筆</button>`;
   const dis = e.busy ? "disabled" : "";
   const actionsRow = e.mode === "edit"
     ? `<div class="row e-more"><button class="btn dg-t" data-a="askdel" data-id="${e.id}" ${dis}>${ic("trash", "s")}刪除</button><button class="btn" data-a="e-copy" ${dis}>${ic("copy", "s")}複製成新的一筆</button></div>`
@@ -318,7 +334,7 @@ function validate(): boolean {
   if (err.amt) { /* 已有錯誤 */ }
   else if (!isPositiveAmount(e.amt, dec)) err.amt = e.amt && Number(e.amt) > 0 ? `${curInfo(tr ? from?.currency ?? "TWD" : e.cur).code} 最多 ${dec} 位小數` : "請輸入金額（大於 0）";
   if (!e.acc) err.acc = tr ? "請選擇轉出帳戶" : "請選擇帳戶";
-  if (IOS_PWA && (!from?.can_record || !privateGroups().includes(from.group) || from.currency !== e.cur)) err.acc = "請選擇本版可記錄的帳戶";
+  if (IOS_PWA && (!from?.can_record || !privateGroups().includes(from.group) || !tr && from.currency !== e.cur)) err.acc = "請選擇本版可記錄的帳戶";
   if (IOS_PWA && (e.type === 'transfer' ? !privateTransfer() : e.type === 'income' && !privateIncome())) err.cat = '此類型尚未開放';
   if(IOS_PWA&&from?.group==='credit_card'&&!(e.type==='expense'&&privatePolicy?.features.card_statements))err.acc='此類型請使用現金、銀行或儲值帳戶';
   if (tr) {
@@ -607,7 +623,8 @@ actions({
     if(IOS_PWA&&(!privateSuggestions()||!app.catalog||findCat(s.last_category_key)?.kind!==e.type||!app.catalog.accounts.some(a=>a.account_key===s.last_account_key&&a.group!=='credit_card')))return;
     e.m = s.merchant; e.sugg = [];
     if (s.last_category_key && findCat(s.last_category_key)) { const k = findCat(s.last_category_key)!.kind; if (k === "expense" || k === "income") { e.type = k; e.cat = s.last_category_key; if (e.tab !== "suggest") e.tab = k; e.lvl = k === "expense" && mainCat(e.cat)?.category_key !== e.cat ? mainCat(e.cat)?.category_key ?? null : null; } }
-    if (s.last_account_key && accOpt(s.last_account_key)?.can_record) { e.acc = s.last_account_key; e.cur = accOpt(e.acc)!.currency; }
+    const account=accOpt(s.last_account_key);
+    if (account?.can_record && (!IOS_PWA || account.currency===e.cur)) { e.acc = account.account_key; e.cur = account.currency; }
     renderEntry(!IOS_PWA);
   },
   async "queue-open"(el) { const k = el.dataset.id!.replace(/^q:/, ""); const it = (await queue.list()).find((x) => x.key === k); if (it) openFromQueue(it); },
