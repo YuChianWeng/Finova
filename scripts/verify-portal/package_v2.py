@@ -68,7 +68,7 @@ def main():
         'from finova_v2.runtime import StartupError, prepare, require_runtime, serve').replace(
         'from finova_v1.store import Store','from finova_v2.store import Store')
     sources={}
-    for folder in ('src','runtime','backend','scripts','tests'):
+    for folder in ('src','runtime','backend','scripts','tests','integrations'):
         for path in (root/folder).rglob('*'):
             if (not path.is_file() or '__pycache__' in path.parts or 'private-data' in path.parts): continue
             assert not path.is_symlink()

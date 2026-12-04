@@ -55,7 +55,7 @@ commit 前再檢查 gate；原 v1 writer／owner／launcher 不改動。共用�
 v2 受限 opener／owner transport、合成切換演練與正式資料窗口已完成。
 既有 core 的正式路徑拒絕保留；正式 web 新交易透過相同 core，其他入口
 暫以已驗證的舊格式相容。I3 原契約允許 NULL minor 並使用 exact fallback，
-因此不需為了相容期改寫舊數值或假造 history。其餘入口 adapter 仍在 R2-03。
+因此不需為了相容期改寫舊數值或假造 history。CLI、MCP、n8n 及 iPhone 入口後續於 T 完成整合。 [T 版交付](PROGRESS.md)
 
 ## 接續實作的驗收結果
 

@@ -1,6 +1,7 @@
 """Select the v2 store/projection with unchanged owner, assets and write gate."""
 import os
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime
 from time import monotonic
 
@@ -12,6 +13,7 @@ from finova_v1.store import TAIPEI
 from finova_v1.runtime import (StartupError,require_runtime,browser_owner,check_pinned_writer)
 from .store import Store
 from .projection import Projection
+from .consumers import production_listener
 
 
 def prepare(*,authority,port,digest_file,assets,database,pinned_writer,marker,marker_uid,flags,session_seconds=900):
@@ -36,7 +38,8 @@ def serve(prepared,flags,emit,*,projection=None):
     port,owner,frontend,store,gate=prepared
     drained=False
     next_maintenance=0
-    with Server(port,owner,frontend,store,gate,projection=projection or Projection()) as server:
+    consumers=production_listener(store,gate) if projection is None else nullcontext()
+    with Server(port,owner,frontend,store,gate,projection=projection or Projection()) as server, consumers:
         emit(f'FINOVA_READY loopback_port={server.server_port} writes={"on" if gate.enabled() else "off"}')
         try:
             while not flags.stop:

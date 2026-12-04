@@ -1,0 +1,250 @@
+diff --git a/src/oneal_personal_mcp/server.py b/src/oneal_personal_mcp/server.py
+index 46cbd12..330805f 100644
+--- a/src/oneal_personal_mcp/server.py
++++ b/src/oneal_personal_mcp/server.py
+@@ -168,7 +168,8 @@ def build_tools() -> list[Tool]:
+             inputSchema=_object_schema(
+                 {
+                     "item": {"type": "string", "minLength": 1, "maxLength": 128},
+-                    "amount": {"type": "number", "exclusiveMinimum": 0},
++                    "amount": {"anyOf": [{"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$"},
++                                          {"type": "number", "exclusiveMinimum": 0}]},
+                     "account": {"type": "string", "minLength": 1, "maxLength": 128},
+                     "category": {"type": "string", "minLength": 1, "maxLength": 128},
+                     "transaction_type": {
+diff --git a/src/oneal_personal_mcp/tools/finance_add.py b/src/oneal_personal_mcp/tools/finance_add.py
+index e5e3fbb..ff03c97 100644
+--- a/src/oneal_personal_mcp/tools/finance_add.py
++++ b/src/oneal_personal_mcp/tools/finance_add.py
+@@ -6,6 +6,7 @@ import json
+ import re
+ import subprocess
+ from datetime import datetime
++from decimal import Decimal, InvalidOperation
+ from pathlib import Path
+ from typing import Any
+
+@@ -50,11 +51,16 @@ def _optional_short(value: Any, field: str, *, max_len: int = _MAX_SHORT) -> str
+ def _parse_args(arguments: dict[str, Any]) -> dict[str, Any]:
+     item = _short_str(arguments.get("item"), "item")
+     amount_in = arguments.get("amount")
+-    if isinstance(amount_in, bool) or not isinstance(amount_in, (int, float)):
+-        raise MCPToolError("INVALID_AMOUNT", "amount must be a number")
+-    amount = float(amount_in)
+-    if amount <= 0:
+-        raise MCPToolError("INVALID_AMOUNT", "amount must be > 0")
++    if isinstance(amount_in, bool) or not isinstance(amount_in, (str, int, float)):
++        raise MCPToolError("INVALID_AMOUNT", "amount must be a decimal string or number")
++    amount_text = str(amount_in).strip()
++    if len(amount_text) > 40 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", amount_text):
++        raise MCPToolError("INVALID_AMOUNT", "amount must use plain decimal notation")
++    try:
++        if Decimal(amount_text) <= 0:
++            raise InvalidOperation
++    except InvalidOperation as exc:
++        raise MCPToolError("INVALID_AMOUNT", "amount must be > 0") from exc
+     account = _short_str(arguments.get("account"), "account")
+     category = _short_str(arguments.get("category"), "category")
+
+@@ -107,7 +113,7 @@ def _parse_args(arguments: dict[str, Any]) -> dict[str, Any]:
+
+     return {
+         "item": item,
+-        "amount": amount,
++        "amount": amount_text,
+         "account": account,
+         "category": category,
+         "transaction_type": transaction_type,
+@@ -126,6 +132,7 @@ def _parse_args(arguments: dict[str, Any]) -> dict[str, Any]:
+ def _build_command(args: dict[str, Any]) -> list[str]:
+     cmd: list[str] = [
+         str(FINANCE_ADD_BIN),
++        "--channel", "mcp",
+         "--db",
+         str(config.FINANCE_DB_PATH),
+         "--item",
+@@ -174,6 +181,12 @@ def _run_cli(cmd: list[str]) -> dict[str, Any]:
+         raise MCPToolError("CLI_TIMEOUT", "finance-add timed out") from exc
+     stdout = (proc.stdout or "").strip()
+     if proc.returncode != 0:
++        try:
++            error = json.loads(stdout)
++        except json.JSONDecodeError:
++            error = None
++        if isinstance(error, dict) and error.get('code'):
++            raise MCPToolError(error['code'], error.get('error', 'finance-add failed'))
+         detail = (proc.stderr or stdout).strip()[:200]
+         raise MCPToolError("CLI_FAILED", f"finance-add exit={proc.returncode}: {detail}")
+     if not stdout:
+diff --git a/src/oneal_personal_mcp/tools/finance_monthly_summary.py b/src/oneal_personal_mcp/tools/finance_monthly_summary.py
+index 57af739..89b7e90 100644
+--- a/src/oneal_personal_mcp/tools/finance_monthly_summary.py
++++ b/src/oneal_personal_mcp/tools/finance_monthly_summary.py
+@@ -6,6 +6,7 @@ import calendar
+ import re
+ from collections import defaultdict
+ from datetime import datetime
++from pathlib import Path
+ from typing import Any
+ from zoneinfo import ZoneInfo
+
+@@ -13,6 +14,7 @@ from oneal_personal_mcp import config
+ from oneal_personal_mcp.audit import record
+ from oneal_personal_mcp.errors import MCPToolError, ok
+ from oneal_personal_mcp.safety.sql import fetch_all, open_readonly
++from oneal_personal_mcp.tools.finance_add import FINANCE_ADD_BIN, _run_cli
+
+ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ _MONTH = re.compile(r"^\d{4}-\d{2}$")
+@@ -96,7 +98,8 @@ def _parse_args(arguments: dict[str, Any]) -> dict[str, Any]:
+
+ def _is_investment_bucket(row: dict[str, Any]) -> bool:
+     return (
+-        row.get("account_key") == _INVESTMENT_ACCOUNT
++        row.get("bucket") == "investment"
++        or row.get("bucket") is None and row.get("account_key") == _INVESTMENT_ACCOUNT
+         or row.get("transaction_type") == "investment_settlement"
+     )
+
+@@ -179,33 +182,41 @@ def monthly_summary(arguments: dict[str, Any]) -> dict[str, Any]:
+     )
+     with open_readonly(config.FINANCE_DB_PATH) as conn:
+         rows = fetch_all(conn, sql, (args["date_from"], args["date_to"]))
++        if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='accounts'").fetchone():
++            buckets = dict(conn.execute('SELECT account_key,bucket FROM accounts'))
++            for row in rows:
++                row['bucket'] = buckets.get(row['account_key'])
+
+     excluded = [
+         row for row in rows if args["exclude_investment_bucket"] and _is_investment_bucket(row)
+     ]
+     included = [row for row in rows if row not in excluded]
+
+-    expense_total = _sum_amount(included, "expense")
+-    income_total = _sum_amount(included, "income")
++    base = [row for row in included if row["currency"] == "TWD"]
++    expense_total = _sum_amount(base, "expense")
++    income_total = _sum_amount(base, "income")
+     operating_summary = {
+         "expense_total": expense_total,
+         "income_total": income_total,
+         "net_cashflow": income_total - expense_total,
+         "transaction_count": len(included),
++        "currency": "TWD",
+     }
+
++    all_twd = [row for row in rows if row["currency"] == "TWD"]
+     overall_summary = {
+         "transaction_count": len(rows),
+-        "total_signed_amount": _sum_signed(rows),
+-        "expense_total": _sum_amount(rows, "expense"),
+-        "income_total": _sum_amount(rows, "income"),
+-        "investment_settlement_total": _sum_amount(rows, "investment_settlement"),
+-        "transaction_type_breakdown": _transaction_type_breakdown(rows),
++        "currency": "TWD",
++        "total_signed_amount": _sum_signed(all_twd),
++        "expense_total": _sum_amount(all_twd, "expense"),
++        "income_total": _sum_amount(all_twd, "income"),
++        "investment_settlement_total": _sum_amount(all_twd, "investment_settlement"),
++        "transaction_type_breakdown": _transaction_type_breakdown(all_twd),
+     }
+
+     top_transactions = [
+         _compact_transaction(row)
+-        for row in sorted(included, key=lambda item: float(item.get("amount") or 0), reverse=True)[
++        for row in sorted(base, key=lambda item: float(item.get("amount") or 0), reverse=True)[
+             : args["top_n"]
+         ]
+     ]
+@@ -223,14 +234,14 @@ def monthly_summary(arguments: dict[str, Any]) -> dict[str, Any]:
+         "excluded_row_count": len(excluded),
+         "operating_summary": operating_summary,
+         "overall_summary": overall_summary,
+-        "category_breakdown": _breakdown(included, "category_key"),
+-        "account_breakdown": _breakdown(included, "account_key"),
++        "category_breakdown": _breakdown(base, "category_key"),
++        "account_breakdown": _breakdown(base, "account_key"),
+         "top_transactions": top_transactions,
+         "excluded_summary": {
+             "transaction_count": len(excluded),
+-            "amount_total": sum(float(row.get("amount") or 0) for row in excluded),
+-            "signed_total": _sum_signed(excluded),
+-            "account_breakdown": _breakdown(excluded, "account_key"),
++            "amount_total": sum(float(row.get("amount") or 0) for row in excluded if row['currency']=='TWD'),
++            "signed_total": _sum_signed([row for row in excluded if row['currency']=='TWD']),
++            "account_breakdown": _breakdown([row for row in excluded if row['currency']=='TWD'], "account_key"),
+         }
+         if args["exclude_investment_bucket"]
+         else {
+@@ -241,6 +252,13 @@ def monthly_summary(arguments: dict[str, Any]) -> dict[str, Any]:
+         },
+     }
+
++    if Path(config.FINANCE_DB_PATH) == Path('/home/ubuntu/data/finance/finance.db'):
++        portal = _run_cli([str(FINANCE_ADD_BIN), '--channel', 'mcp', '--report', args['date_from'], args['date_to'], 'TWD'])
++        data['cashflow_by_currency'] = portal['kpi']
++        data['coverage'] = portal['coverage']
++        for name, metric in (('expense_total','expense'),('income_total','income'),('net_cashflow','net')):
++            operating_summary[name] = float(portal['kpi'][metric].get('TWD','0'))
++
+     record(
+         "finance.monthly_summary",
+         {
+diff --git a/src/oneal_personal_mcp/tools/finance_query.py b/src/oneal_personal_mcp/tools/finance_query.py
+index e5c728a..94625ad 100644
+--- a/src/oneal_personal_mcp/tools/finance_query.py
++++ b/src/oneal_personal_mcp/tools/finance_query.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+
+ import re
+ from datetime import datetime
++from decimal import Decimal, InvalidOperation
+ from typing import Any
+
+ from oneal_personal_mcp import config
+@@ -133,7 +134,22 @@ def query_transactions(arguments: dict[str, Any]) -> dict[str, Any]:
+     sql += " ORDER BY date DESC, time DESC, id DESC LIMIT ? OFFSET ?"
+     params.extend([fetch_limit, args["offset"]])
+     with open_readonly(config.FINANCE_DB_PATH) as conn:
++        columns = {row[1] for row in conn.execute('PRAGMA table_info(transactions)')}
++        exact = {'amount_minor','signed_amount_minor'}.issubset(columns)
++        if exact:
++            sql = sql.replace(' FROM transactions', ', amount_minor, signed_amount_minor FROM transactions', 1)
+         rows = fetch_all(conn, sql, tuple(params))
++        if exact:
++            precision = dict(conn.execute('SELECT code,minor_exponent FROM currencies'))
++            for row in rows:
++                exponent = precision.get(row['currency'])
++                for key in ('amount','signed_amount'):
++                    minor = row[key+'_minor']
++                    try:
++                        value = Decimal(str(row[key])) if minor is None else Decimal(minor).scaleb(-exponent)
++                        row[key+'_text'] = format(value,'f')
++                    except (InvalidOperation,TypeError):
++                        row[key+'_text'] = None
+     rows = _apply_symbol_filter(rows, args.get("symbol"))
+     truncated = len(rows) > args["limit"]
+     rows = rows[: args["limit"]]
+diff --git a/tests/test_finance_add.py b/tests/test_finance_add.py
+index a0dd402..eba886e 100644
+--- a/tests/test_finance_add.py
++++ b/tests/test_finance_add.py
+@@ -99,11 +99,17 @@ def test_invalid_amount_rejected(tiny_db, audit_path):
+     assert exc.value.code == "INVALID_AMOUNT"
+     with pytest.raises(MCPToolError) as exc:
+         finance_add.add_transaction(
+-            {"item": "x", "amount": "100", "account": "Wallet_TWD", "category": "food"}
++            {"item": "x", "amount": "100.0.0", "account": "Wallet_TWD", "category": "food"}
+         )
+     assert exc.value.code == "INVALID_AMOUNT"
+
+
++def test_exact_decimal_string_reaches_cli_without_rounding():
++    parsed = finance_add._parse_args({"item":"x","amount":"100.005","account":"Wallet_TWD","category":"food"})
++    command = finance_add._build_command(parsed)
++    assert command[command.index('--amount') + 1] == '100.005'
++
++
+ def test_idempotency_duplicate_passes_through(tiny_db, audit_path, monkeypatch):
+     calls: list[list[str]] = []
+     response = {
