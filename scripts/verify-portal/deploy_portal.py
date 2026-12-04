@@ -54,7 +54,9 @@ def route():
     require_configured()
     data = json.loads(run('tailscale','serve','status','--json'))
     assert data['TCP']['18450'] == {'HTTPS':True}
-    assert data['Web'][AUTHORITY] == {'Handlers':{'/':{'Proxy':'http://127.0.0.1:18452'}}}
+    owner = {'/': {'Proxy': 'http://127.0.0.1:18452'}}
+    intake = {'/finova-intake': {'Proxy': 'http://127.0.0.1:18455/finova-intake'}}
+    assert data['Web'][AUTHORITY] in ({'Handlers': owner}, {'Handlers': owner | intake})
     assert not data.get('AllowFunnel',{}).get(AUTHORITY,False)
     return data
 

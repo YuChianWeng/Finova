@@ -10,6 +10,30 @@ import pytest
 ROOT=Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize('shortcut', [False, True])
+def test_route_accepts_only_the_pinned_private_handlers(monkeypatch, shortcut):
+    monkeypatch.syspath_prepend(str(ROOT/'scripts/verify-portal'))
+    deployment = importlib.import_module('deploy_portal')
+    monkeypatch.setattr(deployment, 'require_configured', lambda: None)
+    authority = deployment.AUTHORITY
+    handlers = {'/': {'Proxy': 'http://127.0.0.1:18452'}}
+    if shortcut:
+        handlers['/finova-intake'] = {'Proxy': 'http://127.0.0.1:18455/finova-intake'}
+    config = {'TCP': {'18450': {'HTTPS': True}}, 'Web': {authority: {'Handlers': handlers}}}
+    monkeypatch.setattr(deployment, 'run', lambda *args: json.dumps(config).encode())
+
+    assert deployment.route() == config
+
+    config['AllowFunnel'] = {authority: True}
+    with pytest.raises(AssertionError):
+        deployment.route()
+    config.pop('AllowFunnel')
+
+    handlers['/finova-intake'] = {'Proxy': 'http://127.0.0.1:18456/finova-intake'}
+    with pytest.raises(AssertionError):
+        deployment.route()
+
+
 @pytest.mark.parametrize('failure',[None,'off-verification','second-rename','missing-daily-evidence','missing-accounts-evidence'])
 def test_owner_program_update_preserves_ledger_and_recovers_off(tmp_path,monkeypatch,failure):
     sys.path.insert(0,str(ROOT/'scripts/verify-portal'))

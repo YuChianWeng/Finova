@@ -1,5 +1,7 @@
 # 部署：把記帳頁掛到財富儀表板的 `/finance`
 
+> 下方是財富儀表板參考建置的整合說明。現行 Tailscale 私網正式版另有操作與維護流程。 [Finova 正式版使用與維護手冊](FINOVA-HANDOFF.md)
+
 > 現行私網版走 Tailscale HTTPS、owner bearer 與 SQLite v2，已開放收支、首頁／報表／設定、分類／標籤管理、台幣轉帳／卡費／手續費及整組修正。帳戶管理、期初／餘額與對帳亦已開放，最新發布與驗收見 [帳戶與對帳交付](ACCOUNTS-BATCH.md)。`npm run build` 輸出 `dist-ios-pwa/`；正式組裝、升級及同 schema 回退流程見 [程式更新流程](PORTAL-BATCH.md)；原結構遷移記錄見 [OWNER-V2](OWNER-V2.md)。v1→v2 transition 只能執行一次；之後不能使用 v1 runtime 或還原舊帳本作一般程式回退。以下內容保留給 `npm run build:full-api` 的 Next.js／Cloudflare Access 參考方案。
 
 依 FRONTEND-CONTRACT §0 F-2、F-3、§6、§8 與 TECH-SPEC §13.1：記帳頁和財富儀表板在**同一個網站**，頁面在 `/finance`，API 在同源的 `/api/ledger/*`，全部由同一個 Cloudflare Access application 保護。
