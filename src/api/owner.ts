@@ -37,13 +37,14 @@ const portalRead = (path: string) => {
 };
 const completionWrite=/^\/api\/ledger\/portal\/(?:record-extras\/(?:edit|attachment|remove-attachment)|obligations\/(?:open|settle|reverse)|organization\/schedule|planning\/reminder-settings)$/;
 const sessionEvent = 'finova-owner-change';
-type Grant = { value: string; until: number; monotonicUntil: number };
+type Grant = { mode: 'bearer'; value: string; until: number; monotonicUntil: number } | { mode: 'tailscale-device' };
 let active: Grant | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let revision = 0;
 
 export const ownerChange = sessionEvent;
-export const ownerActive = () => !!active && Date.now() < active.until && performance.now() < active.monotonicUntil;
+export const ownerActive = () => !!active && (active.mode === 'tailscale-device' ||
+  (Date.now() < active.until && performance.now() < active.monotonicUntil));
 export function lockOwner() {
   revision++;
   active = null;
@@ -62,7 +63,7 @@ function exactFetch(path: string, method: string, body: unknown, grant: Grant | 
   return fetch(url, { method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
     // WebKit can serialize POST Origin as null under the document's no-referrer policy.
     ...(write ? { referrerPolicy: 'strict-origin' as const } : {}),
-    headers: { Accept: 'application/json', ...(grant ? { Authorization: 'Bearer ' + grant.value } : {}),
+    headers: { Accept: 'application/json', ...(grant?.mode === 'bearer' ? { Authorization: 'Bearer ' + grant.value } : {}),
       ...(write ? { 'Content-Type': 'application/json', 'X-Ledger-CSRF': '1' } : {}) },
     body: write ? JSON.stringify(body) : undefined,
     signal: signal ?? (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10000) : undefined),
@@ -74,7 +75,7 @@ async function authenticatedFetch(path: string, method: string, body?: unknown, 
   const grant = active;
   const res = await exactFetch(path, method, body, grant, signal);
   if (grant !== active || !ownerActive()) throw new Error('Finova is locked');
-  if (res.status === 401) lockOwner();
+  if (res.status === 401 || (res.status === 403 && grant.mode === 'tailscale-device')) lockOwner();
   return res;
 }
 
@@ -103,10 +104,25 @@ export async function loginOwner(credential: string) {
   }
   if (turn !== revision) return;
   const until = requested + d.expires_in * 1000;
-  active = { value: d.access_token, until, monotonicUntil: monotonic + d.expires_in * 1000 };
+  active = { mode: 'bearer', value: d.access_token, until, monotonicUntil: monotonic + d.expires_in * 1000 };
   clearTimeout(timer);
   if (!ownerActive()) { lockOwner(); return; }
   timer = setTimeout(lockOwner, Math.max(0, until - Date.now()));
+  window.dispatchEvent(new Event(sessionEvent));
+}
+
+export async function connectTrustedDevice() {
+  if (!navigator.onLine) throw new Error('Finova is offline');
+  const turn = ++revision;
+  const res = await exactFetch(AUTH + 'session', 'GET', undefined, null);
+  if (!res.ok) throw new Error('Finova device refused');
+  const reply = await res.json();
+  if (reply?.version !== 1 || reply.data?.authenticated !== true || reply.data?.mode !== 'tailscale-device') {
+    throw new Error('Invalid Finova device reply');
+  }
+  if (turn !== revision) return;
+  clearTimeout(timer);
+  active = { mode: 'tailscale-device' };
   window.dispatchEvent(new Event(sessionEvent));
 }
 
@@ -123,6 +139,7 @@ export async function logoutOwner() {
   const grant = ownerActive() ? active : null;
   lockOwner();  // invalidate this page before the network await
   if (!grant || !navigator.onLine) return false;
+  if (grant.mode === 'tailscale-device') return true;
   const res = await exactFetch(AUTH + 'logout', 'POST', {}, grant);
   return res.status === 401 || (res.ok && (await res.json())?.data?.authenticated === false);
 }

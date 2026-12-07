@@ -3,6 +3,7 @@ import os
 import sqlite3
 from contextlib import nullcontext
 from datetime import datetime
+from pathlib import Path
 from time import monotonic
 
 from finance_core.errors import WriteError
@@ -14,12 +15,33 @@ from finova_v1.runtime import (StartupError,require_runtime,browser_owner,check_
 from .store import Store
 from .projection import Projection
 from .consumers import production_listener
+from .trusted_device import TrustedDeviceOwner, TrustedDeviceServer, validate_socket_path
 
 
-def prepare(*,authority,port,digest_file,assets,database,pinned_writer,marker,marker_uid,flags,session_seconds=900):
+PRODUCTION_OWNER_FILE = Path('/etc/finova-instance/credentials/owner.sha256')
+PRODUCTION_DEVICE_SOCKET = Path('/run/finova-trusted-serve/finova.sock')
+
+
+def prepare(*,authority,port,digest_file,assets,database,pinned_writer,marker,marker_uid,flags,session_seconds=900,
+            device_socket=None, device_allowlist=None):
     require_runtime()
     if type(port) is not int or not 0<=port<=65535: raise StartupError('LOOPBACK_PORT_INVALID')
-    owner=browser_owner(authority,digest_file,session_seconds)
+    if device_socket is None and device_allowlist is None and digest_file == PRODUCTION_OWNER_FILE:
+        managed = digest_file.with_name('trusted-devices.json')
+        if os.path.lexists(managed):
+            device_socket, device_allowlist = PRODUCTION_DEVICE_SOCKET, managed
+    endpoint = port
+    if device_socket is None and device_allowlist is None:
+        owner=browser_owner(authority,digest_file,session_seconds)
+    else:
+        try:
+            if device_socket is None or device_allowlist is None:
+                raise ValueError('both trusted device inputs are required')
+            validate_socket_path(device_socket)
+            owner = TrustedDeviceOwner.from_file(authority, device_allowlist)
+            endpoint = device_socket
+        except (OSError, ValueError):
+            raise StartupError('TRUSTED_DEVICE_CONFIGURATION_REQUIRED') from None
     check_pinned_writer(pinned_writer)
     try: frontend=Assets.load(assets)
     except (OSError,ValueError): raise StartupError('PINNED_FRONTEND_REQUIRED') from None
@@ -31,16 +53,19 @@ def prepare(*,authority,port,digest_file,assets,database,pinned_writer,marker,ma
             raise ValueError('WAL directory not writable')
     except (sqlite3.Error,OSError,ValueError):
         raise StartupError('EXACT_V2_WAL_DATABASE_REQUIRED') from None
-    return port,owner,frontend,store,gate
+    return endpoint,owner,frontend,store,gate
 
 
 def serve(prepared,flags,emit,*,projection=None):
-    port,owner,frontend,store,gate=prepared
+    endpoint,owner,frontend,store,gate=prepared
     drained=False
     next_maintenance=0
     consumers=production_listener(store,gate) if projection is None else nullcontext()
-    with Server(port,owner,frontend,store,gate,projection=projection or Projection()) as server, consumers:
-        emit(f'FINOVA_READY loopback_port={server.server_port} writes={"on" if gate.enabled() else "off"}')
+    trusted = isinstance(owner, TrustedDeviceOwner)
+    server_type = TrustedDeviceServer if trusted else Server
+    with server_type(endpoint,owner,frontend,store,gate,projection=projection or Projection()) as server, consumers:
+        listener = 'trusted_device_socket=ready' if trusted else f'loopback_port={server.server_port}'
+        emit(f'FINOVA_READY {listener} writes={"on" if gate.enabled() else "off"}')
         try:
             while not flags.stop:
                 if flags.off and not drained:

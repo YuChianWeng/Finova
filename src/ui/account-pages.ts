@@ -19,15 +19,29 @@ const select=(label:string,key:string,options:string)=>`<label for="account-${ke
 const opt=(value:string,label:string,chosen:string)=>`<option value="${esc(value)}" ${value===chosen?'selected':''}>${esc(label)}</option>`;
 const recovery=(uncertain:boolean,busy:boolean)=>uncertain?`<p role="alert">尚未確認儲存結果，請重試原請求。請求內容與識別碼已保留。</p><button class="btn p" data-a="account-retry" ${busy?'disabled':''}>重試原請求</button>`:'';
 
-export function accountsPage(data:AccountsData|null,selected:string|null,message:string,online:boolean){
+export function accountList(data:AccountsData|null,selected:string|null,hideArchived:boolean){
+  const all=data?.accounts??[];
+  const rows=hideArchived?all.filter(row=>!row.archived):all;
+  return {rows,selected:rows.find(row=>row.id===selected)??rows[0],archivedCount:all.filter(row=>row.archived).length};
+}
+
+function archiveToggle(archivedCount:number,hideArchived:boolean,controls:string){
+  return archivedCount?`<button type="button" class="btn" data-a="account-toggle-archived" aria-controls="${controls}">${hideArchived?'顯示':'隱藏'}封存帳戶（${archivedCount}）</button>`:'';
+}
+
+function emptyAccounts(hideArchived:boolean,archivedCount:number){
+  return hideArchived&&archivedCount?'<p>目前沒有未封存的帳戶。</p>':'<p>目前沒有可管理的生活台幣帳戶。</p>';
+}
+
+export function accountsPage(data:AccountsData|null,selected:string|null,message:string,online:boolean,hideArchived=false){
   if(!data)return `<section class="card"><h2 class="h2">帳戶總覽</h2>${banner(message||'正在讀取帳戶…')}<button class="btn" data-a="account-refresh" ${online?'':'disabled'}>重新讀取帳戶</button></section>`;
-  const a=data.accounts.find(x=>x.id===selected)??data.accounts[0];
+  const {rows,selected:a,archivedCount}=accountList(data,selected,hideArchived);
   const foreign=data.foreign_accounts??[];
   const original=foreign.length?`<section class="card" aria-label="外幣帳戶餘額"><h2 class="h2">外幣帳戶餘額</h2><ul class="portal-simple-list">${foreign.map(row=>
     `<li><div><b>${esc(row.name)}</b><small>${esc(row.currency)} · ${row.balance===null?'餘額待核對':esc(row.balance)}</small></div>
     <button class="btn sm" data-a="ios-history-open" data-key="${esc(row.id)}" data-currency="${esc(row.currency)}" ${online?'':'disabled'}>查詢收支</button></li>`).join('')}</ul></section>`:'';
   return `<section class="acc-hero"><span class="eyebrow">收支帳本</span><h2>帳戶與餘額</h2><p class="mu">${esc(data.notice)}</p><div class="portal-actions">${link('/settings/accounts','管理帳戶')}${link('/settings/accounts/tools','批次期初與帳戶工具')}${link('/settings/accounts/cleanup','刪除／合併與復原')}${link('/settings/accounts/opening','設定期初')}${link('/reconcile','對帳')}<button class="btn" data-a="account-refresh" ${online?'':'disabled'}>更新餘額</button></div><p class="xs mu">計算截至 ${esc(data.as_of.replace('T',' ').slice(0,19))}（台北）</p></section>${banner(message)}${original}
-    <div class="accw ios-accounts-layout"><section class="card" aria-label="帳戶列表">${data.accounts.map(x=>`<button class="acc-row" data-a="account-select" data-key="${esc(x.id)}" aria-pressed="${x.id===a?.id}"><span class="cat-ic">${ic('wallet')}</span><span class="tx-m"><b>${esc(x.name)}</b><span class="tx-s">${groups[x.group]}${x.archived?' · 已封存':''}</span></span><span class="num">${amount(x.amount)}</span></button>`).join('')||'<p>目前沒有可管理的生活台幣帳戶。</p>'}</section>
+    <div class="accw ios-accounts-layout"><section class="card" aria-label="帳戶列表">${archiveToggle(archivedCount,hideArchived,'account-overview-list')}<div id="account-overview-list">${rows.map(x=>`<button class="acc-row" data-a="account-select" data-key="${esc(x.id)}" aria-pressed="${x.id===a?.id}"><span class="cat-ic">${ic('wallet')}</span><span class="tx-m"><b>${esc(x.name)}</b><span class="tx-s">${groups[x.group]}${x.archived?' · 已封存':''}</span></span><span class="num">${amount(x.amount)}</span></button>`).join('')||emptyAccounts(hideArchived,archivedCount)}</div></section>
     <div>${a?`<section class="card"><h2 class="h2">${esc(a.name)}</h2><p class="amt num">${amount(a.amount)}</p><p class="mu">${a.amount===null?esc(a.reason):'帳面餘額 · 依已確認期初與帳本紀錄計算'}</p><p class="sm">期初：${a.opening_date?esc(a.opening_date)+' 00:00 前 · '+amount(a.opening_amount):'未設定'}</p>
       ${a.group==='credit_card'?`<p>結帳日 ${a.statement_day??'未設定'} · 繳款日 ${a.due_day??'未設定'} · 額度 ${amount(a.credit_limit)}</p><p class="xs mu">欠款為負數；繳款增加餘額。帳單金額及刷卡記帳接續開放。</p>`:''}
       ${a.snapshot?`<p class="xs mu">舊快照參考：${esc(a.snapshot.snapshot_date)} ${esc(a.snapshot.snapshot_time)} · ${a.snapshot.currency==='TWD'?amount(a.snapshot.amount):esc(a.snapshot.currency)+'（不同幣別）'}。此值不當作目前餘額。</p>`:''}
@@ -35,14 +49,15 @@ export function accountsPage(data:AccountsData|null,selected:string|null,message
       <section class="card"><h2 class="h2">最近對帳</h2>${a.reconciliations.map(r=>`<article class="portal-reconcile"><b>${esc(r.as_of.replace('T',' ').slice(0,19))}</b><p>實際 ${amount(r.actual)} · 當時帳面 ${amount(r.computed)} · 差額 ${amount(r.diff)}</p><p>${r.resolution==='adjusted'?'已建立餘額調整':r.resolution==='matched'?'核對一致':'差異保留待查'}${r.note?' · '+esc(r.note):''}</p></article>`).join('')||'<p class="mu">尚無對帳紀錄。</p>'}<p class="xs mu">保留當時核對結果；後續補記或修正交易後請重新對帳。調整只影響餘額，不計收入支出。</p></section>`:''}</div></div>`;
 }
 
-export function accountManagement(data:AccountsData|null,d:AccountDraft|null,message:string,busy:boolean,uncertain:boolean,online:boolean){
+export function accountManagement(data:AccountsData|null,d:AccountDraft|null,message:string,busy:boolean,uncertain:boolean,online:boolean,hideArchived=false){
   const edit=!!d?.revision,disabled=busy||uncertain||!online;
+  const {rows,archivedCount}=accountList(data,null,hideArchived);
   return `<section class="card"><h2 class="h2">帳戶管理</h2><p>新增台幣現金、銀行、儲值或信用卡。封存會停止供新增選用，歷史紀錄保留；恢復後可再使用。</p><div class="portal-actions">${link('/accounts','帳戶與餘額')}${link('/settings/accounts/opening','期初設定')}${link('/settings/accounts/tools','批次期初與帳戶工具')}${link('/settings/accounts/cleanup','刪除／合併與復原')}${link('/reconcile','對帳')}</div>${banner(message)}${recovery(uncertain,busy||!online)}
     ${d?`<form id="portal-account-form"><fieldset ${disabled?'disabled':''}><legend>${edit?'修改帳戶':'新增帳戶'}</legend>
     ${field('帳戶名稱','name',d.name,'text','required maxlength="40"')}
     ${edit?`<p>類型：${groups[d.group]} · TWD</p><label><input type="checkbox" name="archived" ${d.archived==='true'?'checked':''}> 封存帳戶</label>`:select('帳戶類型','group',Object.entries(groups).map(([key,label])=>opt(key,label,d.group)).join(''))}
     ${d.group==='credit_card'?field('每月結帳日（可留空）','statement_day',d.statement_day,'number','min="1" max="31"')+field('每月繳款日（可留空）','due_day',d.due_day,'number','min="1" max="31"')+field('信用額度（可留空）','credit_limit',d.credit_limit,'text','inputmode="decimal"')+'<p class="xs mu">日期超過當月天數時以月底為準；目前儲存設定供核對，帳單及刷卡記帳接續開放。</p>':''}
-    <div class="portal-actions"><button class="btn p">儲存帳戶</button><button type="button" class="btn" data-a="account-cancel">取消</button></div></fieldset></form>`:`<button class="btn p" data-a="account-new" ${disabled?'disabled':''}>新增帳戶</button><div>${data?.accounts.map(a=>`<button class="acc-row" data-a="account-edit" data-key="${esc(a.id)}" ${disabled?'disabled':''}><span class="tx-m"><b>${esc(a.name)}</b><span class="tx-s">${groups[a.group]}${a.archived?' · 已封存':''}</span></span>${ic('chev-r')}</button>`).join('')??'<p>正在讀取…</p>'}</div>`}</section>`;
+    <div class="portal-actions"><button class="btn p">儲存帳戶</button><button type="button" class="btn" data-a="account-cancel">取消</button></div></fieldset></form>`:`<div class="portal-actions"><button class="btn p" data-a="account-new" ${disabled?'disabled':''}>新增帳戶</button>${archiveToggle(archivedCount,hideArchived,'account-management-list')}</div><div id="account-management-list">${data?(rows.map(a=>`<button class="acc-row" data-a="account-edit" data-key="${esc(a.id)}" ${disabled?'disabled':''}><span class="tx-m"><b>${esc(a.name)}</b><span class="tx-s">${groups[a.group]}${a.archived?' · 已封存':''}</span></span>${ic('chev-r')}</button>`).join('')||emptyAccounts(hideArchived,archivedCount)):'<p>正在讀取…</p>'}</div>`}</section>`;
 }
 
 export function balanceForm(kind:'opening'|'reconcile',data:AccountsData|null,d:AccountDraft|null,p:BalancePreview|null,message:string,busy:boolean,uncertain:boolean,online:boolean){

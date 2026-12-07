@@ -2,6 +2,42 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.resetModules(); });
 
+it('opens a verified Tailscale device without credentials and locks when its requests are refused', async () => {
+  vi.stubGlobal('location', new URL('https://finance-device.test/finance/'));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
+  vi.stubGlobal('navigator', { onLine: true });
+  const reply = (data: unknown) => new Response(JSON.stringify({ version: 1, data }));
+  const fetcher = vi.fn().mockResolvedValueOnce(reply({ authenticated: true, mode: 'tailscale-device' }))
+    .mockResolvedValueOnce(reply({ status: 'created' })).mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal('fetch', fetcher);
+  const { connectTrustedDevice, ownerActive, ownerLedgerFetch } = await import('../src/api/owner');
+  await connectTrustedDevice();
+  expect(ownerActive()).toBe(true);
+  await ownerLedgerFetch('/api/ledger/transactions', 'POST', { amount: '23.00' });
+  await ownerLedgerFetch('/api/ledger/catalog', 'GET');
+  expect(ownerActive()).toBe(false);
+  expect(fetcher.mock.calls[0][0].pathname).toBe('/api/ledger/auth/session');
+  for (const [, options] of fetcher.mock.calls) {
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(options.credentials).toBe('omit');
+  }
+  expect(fetcher.mock.calls[1][1].headers['X-Ledger-CSRF']).toBe('1');
+});
+
+it('does not reopen a locally locked view with a stale device response', async () => {
+  vi.stubGlobal('location', new URL('https://finance-device.test/finance/'));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
+  vi.stubGlobal('navigator', { onLine: true });
+  let reply!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; })));
+  const { connectTrustedDevice, lockOwner, ownerActive } = await import('../src/api/owner');
+  const connection = connectTrustedDevice();
+  lockOwner();
+  reply(new Response(JSON.stringify({ version: 1, data: { authenticated: true, mode: 'tailscale-device' } })));
+  await connection;
+  expect(ownerActive()).toBe(false);
+});
+
 it('pins account and balance preview/confirm endpoints without permitting arbitrary account writes',async()=>{
   vi.useFakeTimers();vi.stubGlobal('location',new URL('https://finova-d.test:28450/finance/'));
   vi.stubGlobal('window',Object.assign(new EventTarget(),{isSecureContext:true}));vi.stubGlobal('navigator',{onLine:true});

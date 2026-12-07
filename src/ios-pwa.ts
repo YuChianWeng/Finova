@@ -10,7 +10,7 @@ import { actions, effTheme, startEvents } from "./app";
 import { current, navigate, startRouter } from "./router";
 import { api } from "./api/ledger";
 import { LedgerError } from "./api/client";
-import { checkOwner, lockOwner, loginOwner, logoutOwner, ownerActive, ownerChange } from "./api/owner";
+import { checkOwner, connectTrustedDevice, lockOwner, loginOwner, logoutOwner, ownerActive, ownerChange } from "./api/owner";
 import * as queue from "./api/offline";
 import { bindPrivateEntry, privateEntryNetwork, nextPrivateEntry, entryState, openEntry, renderEntry, setPrivateEntry, setPrivatePolicy } from "./ui/entry";
 import { bindPullToRefresh } from "./ui/ptr";
@@ -20,10 +20,12 @@ import {searchFields,searchSummary,reportRows,formQuery} from './ui/search-pages
 import {BulkEditor} from './ui/bulk-edit';
 import { addDays, monthOf, monthStart, today, weekStart } from "./lib/dates";
 import { emptyState } from "./ui/components";
-import {accountsPage,accountManagement,balanceForm,type AccountsData,type AccountDraft,type BalancePreview} from './ui/account-pages';
+import {accountList,accountsPage,accountManagement,balanceForm,type AccountsData,type AccountDraft,type BalancePreview} from './ui/account-pages';
 let accountsData:AccountsData|null=null,accountDraft:AccountDraft|null=null,balanceDraft:AccountDraft|null=null,balancePreview:BalancePreview|null=null;
 let accountBusy=false,accountUncertain=false,accountMessage='',accountTurn=0;
 let accountRequest:{path:string;body:Record<string,unknown>}|null=null,previewInputs:Record<string,unknown>|null=null;
+const archivedAccountsPreference='finova-hide-archived-accounts';
+let hideArchivedAccounts=store.get(archivedAccountsPreference)==='1';
 const accountRoutes=['accounts','settings-accounts','opening','reconcile','account-tools','account-cleanup'];
 import {AccountTools} from './ui/account-tools';
 import {AccountCleanup} from './ui/account-cleanup';
@@ -66,6 +68,19 @@ const expanded=()=>!!capabilities?.features.portal_home;
 let generation = 0; // invalidate outstanding reads/paint on every lock
 let rows: Transaction[] | null = null, pending: queue.QueueItem[] | null = null;
 let loginAttempt = false, logoutRunning = false;
+const trustedDevices = import.meta.env.VITE_FINOVA_TRUSTED_DEVICES === '1';
+const integrationStage = import.meta.env.VITE_FINOVA_INTEGRATION_STAGE === '1';
+let deviceLocked = false;
+const stocksLink = (() => {
+  try {
+    const url = new URL(import.meta.env.VITE_STOCK_WATCHER_URL);
+    if (url.protocol === 'https:' && url.pathname === '/stocks/' && !url.username && !url.password && !url.search && !url.hash) {
+      const label = import.meta.env.VITE_STOCK_WATCHER_STAGE === '1' ? '開啟看盤測試版' : '開啟看盤';
+      return `<a class="btn sm" href="${esc(url.href)}" rel="noreferrer">${label}</a>`;
+    }
+  } catch { /* Optional companion app. */ }
+  return '';
+})();
 let saving = false, authNote = "", syncNote = "", syncPaused = false, readError = false, catalogError = false, queueError = false;
 let shellState: "checking" | "safe" | "blocked" = "checking";
 let lastConfirmed: Transaction | null = null;
@@ -172,7 +187,7 @@ function paintTop(owner: boolean, entry: boolean) {
   const left = detail || current().name === "new" || historyOpen
     ? `<button class="ibtn round" data-a="${detail ? "ios-detail-back" : historyOpen ? "ios-history-back" : "ios-entry-back"}" aria-label="返回">${ic("chev-l")}</button>`
     : `<button class="ibtn round" data-a="ios-theme" aria-label="${dark ? "切換為淺色" : "切換為深色"}">${ic(dark ? "sun" : "moon")}</button>`;
-  paintChrome("#topin", `${left}<h1 id="ios-page-title" class="ttl" tabindex="-1">${title}</h1><div class="ios-top-right">${expanded()&&!entry?'<a class="ibtn round" href="/finance/" aria-label="首頁">'+ic("home")+"</a>":""}${ledgerBadge()}<button class="btn sm" data-a="ios-logout">${app.online ? "登出" : "鎖定"}</button></div>`);
+  paintChrome("#topin", `${left}<h1 id="ios-page-title" class="ttl" tabindex="-1">${title}</h1><div class="ios-top-right">${expanded()&&!entry?'<a class="ibtn round" href="/finance/" aria-label="首頁">'+ic("home")+"</a>":""}${ledgerBadge()}<button class="btn sm" data-a="ios-logout">${app.online && !trustedDevices ? "登出" : "鎖定"}</button></div>`);
 }
 function paintBanners(owner: boolean, entry: boolean) {
   const offline = owner && !app.online ? '<p class="ios-banner" role="status">目前離線 · 儲存的紀錄先在此裝置待同步</p>' : "";
@@ -181,7 +196,9 @@ function paintBanners(owner: boolean, entry: boolean) {
   const message = syncPaused ? "目前停止寫入，草稿仍留在此裝置。" : syncNote || (needsReview ? "有待同步的紀錄需要核對。" : waiting ? "有尚未確認入帳的本機紀錄。" : "");
   const status = owner && !entry && !detail && message
     ? `<div class="ios-banner ios-sync-banner"><span role="status">${esc(message)}</span><button type="button" class="link" data-a="ios-to-queue">查看同步狀態</button></div>` : "";
-  paintChrome("#banners", offline + status);
+  const companion = owner && !entry && activeTab() === 'home' && stocksLink ? `<div class="portal-actions">${stocksLink}</div>` : '';
+  const stage = integrationStage ? '<p class="ios-banner">整合測試站 · 僅使用合成帳本</p>' : '';
+  paintChrome("#banners", stage + offline + status + companion);
 }
 function paint() {
   const focusedHeadingId=['ios-pending','ios-page-title','ios-confirmed'].includes(document.activeElement?.id??'')?document.activeElement!.id:null;
@@ -200,9 +217,14 @@ function paint() {
   }
   if (!owner) {
     if (entryState()) lockView();
-    const title = !app.online ? "離線・等待連線" : shellState === "checking" ? "正在開啟記帳 App" : shellState === "blocked" ? "需要更新 App" : logoutRunning ? "正在登出" : loginAttempt ? "正在確認登入" : "登入私人記帳";
-    $("#view")!.innerHTML = `<section class="card ios-intro"><span class="ios-kicker">FINOVA · PRIVATE</span><h1>${title}</h1><p>重新開啟或重新整理後須再次登入；未同步的紀錄會留在此裝置，登入後才會同步。</p>${authNote ? `<p class="ios-banner" role="status">${esc(authNote)}</p>` : ""}
-    ${app.online && !logoutRunning && shellState === "safe" ? `<form id="ios-login" autocomplete="off"><label for="owner-credential">私人記帳登入憑證</label><input class="in" id="owner-credential" type="password" autocomplete="off" required spellcheck="false" ${loginAttempt ? "disabled" : ""}><button class="btn p" ${loginAttempt ? "disabled" : ""}>登入</button></form>` : ""}
+    const title = !app.online ? "離線・等待連線" : shellState === "checking" ? "正在開啟記帳 App" : shellState === "blocked" ? "需要更新 App" : logoutRunning ? "正在登出" : trustedDevices
+      ? (deviceLocked ? "帳本已鎖定" : loginAttempt || !authNote ? "正在確認此裝置" : "無法開啟帳本") : loginAttempt ? "正在確認登入" : "登入私人記帳";
+    const intro = trustedDevices ? "連上 Tailscale 後，已授權的裝置可直接開啟帳本。" : "重新開啟或重新整理後須再次登入；未同步的紀錄會留在此裝置，登入後才會同步。";
+    const login = trustedDevices
+      ? (!loginAttempt && (deviceLocked || authNote) ? '<button class="btn p" data-a="ios-open-device">開啟帳本</button>' : '')
+      : `<form id="ios-login" autocomplete="off"><label for="owner-credential">私人記帳登入憑證</label><input class="in" id="owner-credential" type="password" autocomplete="off" required spellcheck="false" ${loginAttempt ? "disabled" : ""}><button class="btn p" ${loginAttempt ? "disabled" : ""}>登入</button></form>`;
+    $("#view")!.innerHTML = `<section class="card ios-intro"><span class="ios-kicker">FINOVA · PRIVATE</span><h1>${title}</h1><p>${intro}</p>${authNote ? `<p class="ios-banner" role="status">${esc(authNote)}</p>` : ""}
+    ${app.online && !logoutRunning && shellState === "safe" ? login : ""}
     ${app.online && shellState === "blocked" ? '<button class="btn p" data-a="ios-reload-shell">更新 App</button>' : ""}</section>`;
     return;
   }
@@ -472,11 +494,16 @@ function syncApproved(): Promise<void> {
   return flushing;
 }
 function refresh(check = true): Promise<void> | undefined {
-  if (!app.online || shellState !== "safe" || !live()) { paint(); return; }
+  if (!app.online || shellState !== "safe" || (!live() && (!trustedDevices || deviceLocked || logoutRunning))) { paint(); return; }
   const turn = generation;
   if (refreshing) return check ? refreshing : refreshing.then(() => turn === generation && live() ? refresh(false) : undefined);
   refreshing = (async () => {
-    if (check) await checkOwner();
+    if (!live()) {
+      loginAttempt = true; authNote = ""; paint();
+      try { await connectTrustedDevice(); }
+      catch { if (turn === generation) authNote = "請確認 Tailscale 連線及此裝置的存取權。"; }
+      finally { loginAttempt = false; }
+    } else if (check) await checkOwner();
     if (turn !== generation || !canSend()) return;
     const read = readLedger();
     await refreshQueue();
@@ -562,12 +589,12 @@ async function mutateRecord(action:'update'|'delete'|'restore',id:number,body:un
 function paintAccountRoute(){
   const route=current().name;
   if(route==='accounts'){
-    const selected=accountsData?.accounts.find(x=>x.id===accountKey)??accountsData?.accounts[0];
-    return accountsPage(accountsData,accountKey,accountMessage,app.online)+(selected?paintRecent(rows?accountRows(rows,selected.id):null,selected.name,selected.id):'')+paintQueue();
+    const {selected}=accountList(accountsData,accountKey,hideArchivedAccounts);
+    return accountsPage(accountsData,accountKey,accountMessage,app.online,hideArchivedAccounts)+(selected?paintRecent(rows?accountRows(rows,selected.id):null,selected.name,selected.id):'')+paintQueue();
   }
   if(route==='account-cleanup')return accountCleanup.render(accountsData,app.online);
   if(route==='account-tools')return accountTools.render(accountsData,app.online);
-  if(route==='settings-accounts')return accountManagement(accountsData,accountDraft,accountMessage,accountBusy,accountUncertain,app.online);
+  if(route==='settings-accounts')return accountManagement(accountsData,accountDraft,accountMessage,accountBusy,accountUncertain,app.online,hideArchivedAccounts);
   return balanceForm(route==='opening'?'opening':'reconcile',accountsData,balanceDraft,balancePreview,accountMessage,accountBusy,accountUncertain,app.online);
 }
 function initBalanceDraft(){
@@ -719,6 +746,14 @@ actions({
   "account-tools-confirm"(){return accountTools.confirm();},
   "account-tools-retry"(){return accountTools.send();},
   "account-select"(el){accountKey=el.dataset.key??null;paint();},
+  "account-toggle-archived"(){
+    hideArchivedAccounts=!hideArchivedAccounts;
+    store.set(archivedAccountsPreference,hideArchivedAccounts?'1':'0');
+    if(hideArchivedAccounts&&accountsData?.accounts.some(row=>row.id===accountKey&&row.archived)){
+      accountKey=accountList(accountsData,accountKey,true).selected?.id??null;
+    }
+    paint();
+  },
   "account-refresh"(){if(current().name==='account-cleanup')accountCleanup.leave();if(current().name==='account-tools')accountTools.leave();accountMessage='';return loadAccounts();},
   "account-new"(){if(accountBusy||accountUncertain)return;accountDraft={id:'webacc:'+crypto.randomUUID(),name:'',group:'bank',statement_day:'',due_day:'',credit_limit:'',archived:'false'};paint();},
   "account-edit"(el){if(accountBusy||accountUncertain)return;const a=accountsData?.accounts.find(x=>x.id===el.dataset.key);if(!a)return;accountDraft={id:a.id,name:a.name,group:a.group,revision:a.revision,archived:String(a.archived),statement_day:String(a.statement_day??''),due_day:String(a.due_day??''),credit_limit:a.credit_limit??''};paint();},
@@ -902,8 +937,16 @@ actions({
   "ios-detail-back"() { if (live()) closeDetail(); },
   "ios-detail-retry"() { if (detail&&!mutationBusy) return loadDetail(detail); },
   "ios-refresh"() { return refresh(); },
+  "ios-open-device"() { if (trustedDevices) { deviceLocked = false; return refresh(); } },
   async "ios-logout"() {
     if (logoutRunning || !ownerActive()) return;
+    if (trustedDevices) {
+      deviceLocked = true;
+      authNote = "";
+      lockOwner();
+      navigate("/", { replace: true });
+      return;
+    }
     logoutRunning = true;
     authNote = "此畫面已鎖定。伺服器未確認登出；舊登入會到期，或在下次登入時失效。";
     try {
@@ -1055,7 +1098,7 @@ document.addEventListener("submit", async (e) => {
   if (form.id !== "ios-login") return;
   e.preventDefault();
   const input = form.querySelector<HTMLInputElement>("#owner-credential")!;
-  if (loginAttempt || logoutRunning || live() || !input.value || !app.online || shellState !== "safe") return;
+  if (trustedDevices || loginAttempt || logoutRunning || live() || !input.value || !app.online || shellState !== "safe") return;
   let credential = input.value; input.value = "";
   loginAttempt = true; authNote = ""; paint();
   try {
@@ -1081,7 +1124,7 @@ document.addEventListener("visibilitychange", () => {
   void refresh();
 });
 window.addEventListener("pagehide", lockOwner);
-window.addEventListener("pageshow", (e) => { if (e.persisted) { app.online = navigator.onLine; lockOwner(); } });
+window.addEventListener("pageshow", (e) => { if (e.persisted) { app.online = navigator.onLine; lockOwner(); if (trustedDevices) void refresh(); } });
 bindPullToRefresh({ enabled: () => current().name !== "new", refresh: async () => { await refresh(); } });
 function isStaticWorker(worker: ServiceWorker | null) {
   if (!worker) return Promise.resolve(false);

@@ -301,7 +301,8 @@ class Server(ThreadingMixIn, HTTPServer):
         self.projection=projection or V1Projection()
         self.history = getattr(self.projection,'history',None) or HistoryReader()
         self._slots = threading.BoundedSemaphore(24)
-        super().__init__((LOOP, port), Handler)
+        address = port if self.address_family == socket.AF_UNIX else (LOOP, port)
+        super().__init__(address, Handler)
 
     def server_bind(self):
         # HTTPServer.server_bind calls getfqdn; there is no reason for runtime DNS

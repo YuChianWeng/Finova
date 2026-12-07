@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Operate Finova through an explicitly selected local Unix socket."""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import socket
+import stat
+import subprocess
+import sys
+from uuid import uuid4
+
+
+MAX_REQUEST = 100 * 1024
+MAX_RESPONSE = 64 * 1024 * 1024
+CONFLICTS = {'VERSION_CONFLICT', 'IDEMPOTENCY_CONFLICT', 'RESTORE_CONFLICT',
+             'CONFIRM_NAME_MISMATCH', 'APPROVAL_EXPIRED'}
+APPROVAL = {'APPLY_REQUIRED', 'APPROVAL_REQUIRED', 'APPROVAL_QUEUE_FULL', 'FORBIDDEN'}
+UNAVAILABLE = {'SERVICE_UNAVAILABLE', 'OUTPUT_TOO_LARGE'}
+
+
+class InputError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise InputError(message)
+
+
+def failure(code, message):
+    return {'version': 1, 'ok': False, 'error': {'code': code, 'message': message}}
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise InputError(f'重複欄位 {key}')
+        result[key] = value
+    return result
+
+
+def file_bytes(path, limit):
+    if path == '-':
+        data = sys.stdin.buffer.read(limit + 1)
+    else:
+        with Path(path).open('rb') as file:
+            data = file.read(limit + 1)
+    if len(data) > limit:
+        raise InputError('輸入超過大小限制')
+    return data
+
+
+def parameters(args):
+    data = json.loads(file_bytes(args.data, MAX_REQUEST), object_pairs_hook=unique_object) if args.data else {}
+    if type(data) is not dict:
+        raise InputError('--data 須提供 JSON 物件')
+    for pair in args.arg:
+        key, sep, value = pair.partition('=')
+        if not key or not sep or key in data:
+            raise InputError('--arg 需使用不重複的 KEY=VALUE')
+        data[key] = value
+    if args.file:
+        if args.file == '-' and args.data == '-':
+            raise InputError('JSON 與附件只能有一項使用 stdin')
+        if args.command in ('card-preview', 'card-import') and 'csv' not in data:
+            raw = file_bytes(args.file, MAX_REQUEST)
+            try:
+                data['csv'] = raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                data['csv'] = raw.decode('cp950')
+        elif args.command == 'receipt-attach' and 'data' not in data:
+            data['data'] = base64.b64encode(file_bytes(args.file, 60 * 1024)).decode('ascii')
+        else:
+            raise InputError('此命令不接受 --file 或已指定檔案內容')
+    return data
+
+
+def call(path, command, data, apply=False):
+    payload = json.dumps({'version': 1, 'command': command, 'data': data, 'apply': apply},
+                         ensure_ascii=False, allow_nan=False).encode() + b'\n'
+    if len(payload) > MAX_REQUEST:
+        raise InputError('輸入超過大小限制')
+    try:
+        if not os.path.isabs(path) or not stat.S_ISSOCK(os.lstat(path).st_mode):
+            raise InputError('--socket 須使用本機 Unix socket 的絕對路徑')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(30)
+            client.connect(path)
+            client.sendall(payload)
+            with client.makefile('rb') as response:
+                line = response.readline(MAX_RESPONSE + 1)
+        if len(line) > MAX_RESPONSE or not line.endswith(b'\n'):
+            raise ValueError('bounded response required')
+        result = json.loads(line)
+        if (type(result) is not dict or result.get('version') != 1 or type(result.get('ok')) is not bool
+                or ('data' if result['ok'] else 'error') not in result):
+            raise ValueError('invalid response')
+        return result
+    except (OSError, ValueError):
+        return failure('SERVICE_UNAVAILABLE', '指定服務未回覆。若已送出寫入，請查原紀錄或沿用原識別鍵核對')
+
+
+def approve(path, ticket, identity):
+    if not ticket or not identity or not sys.stdin.isatty():
+        raise InputError('approve 須由帳本擁有人在終端執行，並提供識別碼及 --identity')
+    review = call(path, 'approval-review', {'ticket': ticket})
+    if not review['ok']:
+        return review
+    print(json.dumps(review['data'], ensure_ascii=False, indent=2), file=sys.stderr)
+    print('核對上述操作後，輸入「確認」以簽署並執行：', end='', file=sys.stderr, flush=True)
+    if input().strip() != '確認':
+        return failure('APPROVAL_CANCELLED', '已取消')
+    signed = subprocess.run(
+        ['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(Path(identity).expanduser().absolute()),
+         '-n', 'finova-cli-v1'], input=ticket.encode('ascii'), stdout=subprocess.PIPE,
+        timeout=90, check=False,
+    )
+    if signed.returncode:
+        return failure('FORBIDDEN', '核准簽署未完成')
+    return call(path, 'apply-approval', {'ticket': ticket, 'signature': signed.stdout.decode('ascii')}, True)
+
+
+def save_output(path, command, result):
+    data = result['data']
+    if command == 'export':
+        content = data['csv'].encode('utf-8')
+        field = 'csv'
+    else:
+        content = base64.b64decode(data['data'], validate=True)
+        field = 'data'
+    # A restrictive mode protects exports and attachments even when the
+    # caller's umask is permissive.
+    with NamedTemporaryFile(dir=Path(path).parent) as file:
+        file.write(content)
+        file.flush()
+        os.link(file.name, path)
+    result['data'] = {key: value for key, value in data.items() if key != field}
+    result['data']['output'] = path
+
+
+def run(argv=None):
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--socket', help='explicit local socket (required except for key)')
+    parser.add_argument('--json', action='store_true', help='JSON output (the default)')
+    parser.add_argument('--data', metavar='FILE', help='JSON request object, use - for stdin')
+    parser.add_argument('--arg', action='append', default=[], metavar='KEY=VALUE', help='add a string field')
+    parser.add_argument('--file', help='CSV for card statements or a JPEG receipt, use - for stdin')
+    parser.add_argument('--output', help='save export or receipt as a new private file')
+    parser.add_argument('--apply', action='store_true', help='explicitly submit a write command')
+    parser.add_argument('--identity', help='owner signing key, used only by approve')
+    parser.add_argument('command', help='use commands to list the actions, or key to generate an operation key')
+    parser.add_argument('ticket', nargs='?', help='owner approval ticket, used only by approve')
+    args = parser.parse_args(argv)
+    if args.command == 'key':
+        if args.apply or args.data or args.arg or args.file or args.output or args.ticket or args.identity:
+            raise InputError('key 不接受操作欄位')
+        return {'version': 1, 'ok': True, 'data': {'idempotency_key': 'web:' + str(uuid4())}}
+    if not args.socket or not os.path.isabs(args.socket):
+        raise InputError('請使用 --socket 選擇本機服務的絕對路徑')
+    if args.command == 'approve':
+        if args.apply or args.data or args.arg or args.file or args.output:
+            raise InputError('approve 只接受 --identity、--socket 和審核識別碼')
+        return approve(args.socket, args.ticket, args.identity)
+    if args.identity or args.ticket:
+        raise InputError('只有 approve 接受 --identity 和審核識別碼')
+    if args.output and args.command not in ('export', 'receipt-photo'):
+        raise InputError('只有 export 或 receipt-photo 接受 --output')
+    result = call(args.socket, args.command, parameters(args), args.apply)
+    if args.output and result['ok']:
+        save_output(args.output, args.command, result)
+    return result
+
+
+def main():
+    try:
+        result = run()
+    except (InputError, ValueError, OSError, EOFError, subprocess.SubprocessError, RecursionError) as error:
+        result = failure('VALIDATION_ERROR', str(error) or 'CLI 輸入無法讀取')
+    print(json.dumps(result, ensure_ascii=False))
+    if result['ok']:
+        return 0
+    code = result['error']['code']
+    if code in CONFLICTS:
+        return 3
+    if code in APPROVAL:
+        return 4
+    if code in UNAVAILABLE:
+        return 5
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

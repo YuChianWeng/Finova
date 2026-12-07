@@ -1,5 +1,5 @@
 """Local consumer transport sharing the owner Store, writer gate and core."""
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
 import json
@@ -24,6 +24,7 @@ from .portal import report
 PRODUCTION_DB = Path('/home/ubuntu/data/finance/finance.db')
 SOCKET_NAME = 'ledger.sock'
 DIRECTORY = '.finova-consumers'
+CLI_SIGNERS = Path('/etc/finova-instance/credentials/cli-allowed-signers')
 LIMIT = 16384
 TRANSFERS = ('transfer', 'credit_card_payment')
 LOANS = ('loan_interest_payment', 'loan_principal_repayment')
@@ -322,5 +323,17 @@ def production_listener(store, gate):
     if store.path != PRODUCTION_DB or not directory.exists():
         yield
         return
-    with listen(directory / SOCKET_NAME, store, gate):
+    with ExitStack() as stack:
+        stack.enter_context(listen(directory / SOCKET_NAME, store, gate))
+        # The new socket is opt-in and shares this process's Store and gate.
+        try:
+            signers = CLI_SIGNERS.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (CLI_SIGNERS.resolve(strict=True) != CLI_SIGNERS or not stat.S_ISREG(signers.st_mode)
+                    or signers.st_uid != 0 or signers.st_mode & 0o022):
+                raise ValueError('CLI owner signers must be managed by the operator')
+            from .cli_server import listen_cli
+            stack.enter_context(listen_cli(directory / 'cli.sock', store, gate, CLI_SIGNERS))
         yield

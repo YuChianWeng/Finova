@@ -105,7 +105,7 @@ def choices(connection,*,readable=False,cards=False,foreign=False):
     return accounts,categories
 
 
-def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, authorized):
+def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, authorized, origin=None):
     parsed=resolve_expense(connection,parsed)
     kind,expense=parsed
     tags=getattr(parsed,'tags',())
@@ -133,7 +133,7 @@ def create(connection, parsed, *, now:datetime, request_id:str, check_enabled, a
     body={'idempotency_key':key,'type':kind,'amount':expense.amount,'currency':currency,
           'account_key':expense.account,'category_key':expense.category,'occurred_at':expense.timestamp,
           'merchant':expense.merchant,'note':expense.note or None,'tag_ids':list(tags),'project_id':project,
-          'origin':{'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}}
+          'origin':origin or {'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}}
     with authorized():
         check_enabled()
         return write.create_transaction(connection,body,now=now,replay_guard=guard,before_commit=check_enabled)

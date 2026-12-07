@@ -54,7 +54,7 @@ def subject(c,tx_id,*,trash=False,now=None,allow_fee=False):
     return row
 
 
-def mutate(c,action,tx_id,payload,*,now,check_enabled,authorized,request_id):
+def mutate(c,action,tx_id,payload,*,now,check_enabled,authorized,request_id,origin=None):
     if type(payload) is not dict: raise ApiError('VALIDATION_ERROR','請求格式錯誤')
     allowed={'update':{'expected_version','patch'},'delete':{'expected_version'},'restore':set()}
     if action not in allowed or set(payload)!=allowed[action]:
@@ -117,7 +117,7 @@ def mutate(c,action,tx_id,payload,*,now,check_enabled,authorized,request_id):
             prepared,_=transfer_prepare(conn,transfer_parse(data),unchanged_fee=fee['category_key'] if fee else None)
             if (prepared['currency_out'],prepared['currency_in'])!=(out['currency'],incoming['currency']):
                 raise ApiError('VALIDATION_ERROR','修改轉帳時須保留兩端原幣')
-    origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}
+    origin=origin or {'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}
     with authorized():
         check_enabled()
         if action=='update':

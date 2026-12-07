@@ -74,6 +74,10 @@
 
 I 的檢查、支援條件及發布證據見 [帳戶整理交付](ACCOUNT-CLEANUP-BATCH.md)，使用者已回報本批全部通過。H 的六項實測見 [帳戶工具交付](ACCOUNT-TOOLS-BATCH.md)，使用者回覆及未實測範圍已逐項記錄；離線測試依指示暫跳過。G 使用者回覆「全部通過」的六項驗收見 [名稱建議與常用記帳範本](EFFICIENCY-BATCH.md)；F 與 E 原始實測見 [搜尋批次](SEARCH-BATCH.md)。不回填早先明示未驗證的不同項目。
 
+## U 本機 CLI 與封存帳戶顯示
+
+U 版整合指定裝置免登入、與看盤測試版的雙向入口，以及帳戶總覽和管理的封存顯示切換。封存顯示偏好記在當前裝置。完整 CLI 透過本機私有 socket 共用 Web 驗證、報表和寫入閘門。整戶刪除、帳戶或分類合併、永久清理與啟用清理排程由帳本擁有人簽署確認。應收應付沿用原有實際資金移動流程。 [使用及維護手冊](FINOVA-HANDOFF.md) · [CLI 命令](../integrations/consumer-entries/README.md#本機完整-cli)
+
 ## T 其他入口整合
 
 `finance-add`、MCP 和 n8n／intake 已切到共用核心。正式端通過 CLI 預覽、MCP 共用報表、iPhone HTTPS 請求預覽及不正確驗證值拒絕。合成測試確認同鍵重送維持同一筆，兩腿轉帳及貸款關聯原子提交。541 項核心、85 項前端、10 項 runtime、28 項 MCP 測試及 Chromium、WebKit 各 26 階段通過。工程驗證採合成測試及正式唯讀檢查。

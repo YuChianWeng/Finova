@@ -94,7 +94,7 @@ def prepare(c,body,*,readable=False,replay=False,unchanged_fee=None):
                        'amount_in':amounts[1],'fee':fee['amount'] if fee else None,'rate':ratio}
 
 
-def create(c,body,*,now,request_id,check_enabled,authorized,proof=None):
+def create(c,body,*,now,request_id,check_enabled,authorized,proof=None,origin=None):
     parsed=parse(body)
     with authorized():
         check_enabled()
@@ -110,5 +110,5 @@ def create(c,body,*,now,request_id,check_enabled,authorized,proof=None):
             current,fresh=prepare(conn,parsed,readable=known,replay=True)
             if current!=normalized or (proof is not None and not known and fresh['proof']!=proof):
                 raise write.errors.WriteError('VERSION_CONFLICT','帳戶或預覽已變更，請重新核對')
-        return write.create_transfer(c,dict(normalized,origin={'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}),
+        return write.create_transfer(c,dict(normalized,origin=origin or {'source':'web','client':'wealth-dashboard','actor':'web:owner','request_id':request_id}),
                   now=now,allow_fee=True,allow_inactive_replay=True,locked_guard=guard,before_commit=check_enabled)
