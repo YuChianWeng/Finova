@@ -125,8 +125,28 @@ def build():
             'WFWorkflowActions':entries}
 
 
+def build_notification():
+    """Receive notification text from an iOS 27 automation and file a Finova draft."""
+    entries = [
+        action('gettext','Finova HTTPS 網址',WFTextActionText='https://example.invalid/finova-webhook'),
+        action('gettext','Finova 存取碼',WFTextActionText='貼上由 Finova 提供的私用存取碼'),
+        action('gettext', '通知內容', WFTextActionText=token({'Type':'ExtensionInput'})),
+        *signed_request('Finova 草稿回覆', {'event_type':'finance_notification','body':ref('通知內容')}),
+    ]
+    return {'WFWorkflowName':'Finova 通知草稿','WFWorkflowClientVersion':'2100',
+            'WFWorkflowMinimumClientVersion':900,'WFWorkflowMinimumClientVersionString':'900',
+            'WFWorkflowTypes':[],'WFWorkflowInputContentItemClasses':['WFStringContentItem'],
+            'WFWorkflowHasShortcutInputVariables':True,
+            'WFWorkflowIcon':{'WFWorkflowIconStartColor':946986751,'WFWorkflowIconGlyphNumber':59511},
+            'WFWorkflowImportQuestions':[question(0,'輸入 Finova 的私用 HTTPS webhook 網址'),
+                                         question(1,'輸入 Finova 提供的私用存取碼')],
+            'WFWorkflowActions':entries}
+
+
 if __name__=='__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('output',type=Path)
+    parser.add_argument('--notification',action='store_true',help='build the notification draft shortcut')
     arguments = parser.parse_args()
-    arguments.output.write_bytes(plistlib.dumps(build(),fmt=plistlib.FMT_BINARY,sort_keys=False))
+    workflow = build_notification() if arguments.notification else build()
+    arguments.output.write_bytes(plistlib.dumps(workflow,fmt=plistlib.FMT_BINARY,sort_keys=False))

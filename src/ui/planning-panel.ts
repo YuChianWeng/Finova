@@ -241,7 +241,7 @@ export class PlanningPanel {
   }
 
   private renderReminders(){
-    const links:Record<string,string>={reconcile:'reconcile',opening:'settings/accounts/opening',card:'settings/card-statements',category:'transactions',obligation:'settings/receivables'};
+    const links:Record<string,string>={reconcile:'reconcile',opening:'settings/accounts/opening',card:'settings/card-statements',category:'transactions',obligation:'settings/receivables',notification:'settings/notification-drafts'};
     const tabs:Record<string,string>={budget:'budget',goal:'goals',recurring:'recurring'};
     const rows=this.reminders?.rows??[];
     const disabled=this.task.disabled?'disabled':'';

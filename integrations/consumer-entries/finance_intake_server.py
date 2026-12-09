@@ -29,7 +29,14 @@ def authenticate(packet, secret):
     return payload if isinstance(payload,dict) else None
 
 
+NOTICE_FIELDS = {'event_type', 'app', 'title', 'body'}
+
+
 def translate(payload):
+    if payload.get('event_type') == 'finance_notification':
+        if not set(payload) <= NOTICE_FIELDS:
+            raise ValueError('通知欄位錯誤')
+        return 'notification', {field: payload[field] for field in ('app', 'title', 'body') if field in payload}
     if payload.get('event_type', 'finance_transaction') != 'finance_transaction':
         raise ValueError('請從 Finova「對帳」處理餘額資料')
     kind = payload.get('transaction_type') or payload.get('type') or 'expense'

@@ -28,7 +28,7 @@ AUTH = {PREFIX + 'session': 'GET', PREFIX + 'login': 'POST', PREFIX + 'logout': 
 SHELL = frozenset({'/finance/','/finance/new','/finance/accounts','/finance/transactions',
                    '/finance/reports','/finance/settings','/finance/settings/trash','/finance/settings/categories','/finance/settings/tags','/finance/settings/templates',
                    '/finance/settings/accounts','/finance/settings/accounts/tools','/finance/settings/accounts/cleanup','/finance/settings/accounts/opening','/finance/reconcile',
-                   '/finance/settings/card-statements','/finance/settings/exchange','/finance/settings/receivables','/finance/planning'})
+                   '/finance/settings/card-statements','/finance/settings/exchange','/finance/settings/receivables','/finance/settings/notification-drafts','/finance/planning'})
 REQUEST_LINE = re.compile(rb'([A-Z]{1,16}) ([\x21-\x7e]{1,2048}) HTTP/1\.1\r\n')
 PATH = re.compile(r'/[A-Za-z0-9_./-]{0,300}', re.ASCII)
 HEADER = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$%&'*+.^`|~-]{0,63}", re.ASCII)

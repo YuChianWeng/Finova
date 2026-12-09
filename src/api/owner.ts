@@ -3,7 +3,7 @@ const BASE = '/api/ledger';
 const AUTH = BASE + '/auth/';
 const reads = new Set([BASE + '/catalog', BASE + '/capabilities', BASE + '/transactions', BASE + '/transactions?limit=25&types=expense']);
 const portalRead = (path: string) => {
-  if (/^\/api\/ledger\/portal\/(settings|trash|metadata|accounts|portfolio-value|templates|account-operations|organization|cards|fx|planning|reminders|obligations|trash-schedule)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/history$/.test(path)) return true;
+  if (/^\/api\/ledger\/portal\/(settings|trash|metadata|accounts|portfolio-value|templates|account-operations|organization|cards|fx|planning|reminders|obligations|trash-schedule|notification-drafts)$/.test(path) || /^\/api\/ledger\/portal\/transactions\/[1-9][0-9]{0,15}\/history$/.test(path)) return true;
   if (/^\/api\/ledger\/portal\/record-extras\?id=[1-9][0-9]{0,15}$/.test(path) ||
       /^\/api\/ledger\/portal\/receipt-photo\?id=[1-9][0-9]{0,15}&photo=[a-f0-9-]{36}$/.test(path) ||
       /^\/api\/ledger\/portal\/project-detail\?id=[A-Za-z0-9_.%:-]{1,180}$/.test(path)) return true;
@@ -35,7 +35,7 @@ const portalRead = (path: string) => {
     key==='from'||key==='to'?/^\d{4}-\d{2}-\d{2}$/.test(value):
     key==='currency'?/^[A-Z]{3,8}$/.test(value):key==='exclude_projects'&&['true','false'].includes(value));
 };
-const completionWrite=/^\/api\/ledger\/portal\/(?:record-extras\/(?:edit|attachment|remove-attachment)|obligations\/(?:open|settle|reverse)|organization\/schedule|planning\/reminder-settings)$/;
+const completionWrite=/^\/api\/ledger\/portal\/(?:record-extras\/(?:edit|attachment|remove-attachment)|obligations\/(?:open|settle|reverse)|notification-drafts\/dismiss|organization\/schedule|planning\/reminder-settings)$/;
 const sessionEvent = 'finova-owner-change';
 type Grant = { mode: 'bearer'; value: string; until: number; monotonicUntil: number } | { mode: 'tailscale-device' };
 let active: Grant | null = null;

@@ -91,7 +91,7 @@ class Projection:
         data['history']['scope']=SCOPE
         data['features'].update(accounts_write=True,account_balance=True,opening_write=True,reconcile_write=True,advanced_search=True,csv_export=True,merchant_suggestions=True,templates_write=True,account_tools=True,account_cleanup=True,bulk_edit=True,bulk_financial=True,category_structure=True,organization=True)
         data['features'].update(card_statements=True,fx_transfer=True)
-        data['features'].update(planning=True,foreign_cashflow=True,report_currency=True,record_extras=True,obligations=True)
+        data['features'].update(planning=True,foreign_cashflow=True,report_currency=True,record_extras=True,obligations=True,notification_drafts=True)
         data['write_scope']={'types':['expense','income',*TRANSFER_TYPES],'account_groups':['cash','bank','stored_value','credit_card'],
                              'currencies':['TWD'],'account_currency':True}
         return data

@@ -64,7 +64,7 @@ class Store(V1Store):
         return {'status':result.status,'transaction':item}
 
     def mutate(self,matched,payload,check_enabled,authorized,*,actor='web:owner'):
-        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit','organization','cards','fx','planning','record-extras','obligations'):
+        if matched[1] in ('transfer','metadata','accounts','templates','account-tools','account-cleanup','bulk-edit','organization','cards','fx','planning','record-extras','obligations','notification-drafts'):
             return self.operation(matched,payload,check_enabled,authorized,actor=actor)
         from finova_bridge.lifecycle import mutate
         action,tx_id=matched[1:]
@@ -133,6 +133,10 @@ class Store(V1Store):
                     module=record_extras if matched[1]=='record-extras' else obligations
                     with authorized():
                         return module.update(c,matched[2],payload,now=now,origin=origin,check_enabled=check_enabled)
+                if matched[1]=='notification-drafts':
+                    from finova_bridge.notification_drafts import dismiss
+                    with authorized():
+                        return dismiss(c,payload,now=now,check_enabled=check_enabled)
                 if matched[1]=='planning':
                     from finova_bridge.planning import mutate
                     with authorized():

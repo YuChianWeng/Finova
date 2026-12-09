@@ -22,7 +22,7 @@ READS = {
     'planning': 'planning', 'budget': 'budget', 'project-detail': 'project-detail',
     'reminders': 'reminders', 'receipt-info': 'record-extras',
     'receipt-photo': 'receipt-photo', 'obligations': 'obligations',
-    'trash-schedule': 'trash-schedule',
+    'trash-schedule': 'trash-schedule', 'notification-drafts': 'notification-drafts',
 }
 DETAIL_READS = {'tx-detail', 'tx-recent', 'tx-history', 'tx-changes', 'tx-copy',
                 'template-draft', 'catalog', 'capabilities'}
@@ -62,6 +62,7 @@ WRITES = {
     'receipt-remove': 'record-extras/remove-attachment',
     'obligation-open': 'obligations/open', 'obligation-settle': 'obligations/settle',
     'obligation-reverse': 'obligations/reverse',
+    'notification-dismiss': 'notification-drafts/dismiss',
 }
 # These Web POST endpoints only prepare plans. Their CLI equivalents open a
 # read-only connection, including when the shared writer gate is off.

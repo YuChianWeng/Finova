@@ -249,6 +249,13 @@ def transact(store, gate, envelope):
             'transaction': {**preview, 'source': source}}
 
 
+def notify(store, gate, data):
+    from finova_bridge.notification_drafts import add
+    with gate.admit() as check, closing(store._open(write=True)) as connection:
+        store._verify_schema(connection)
+        return add(connection, data, now=datetime.now(TAIPEI), check_enabled=check)
+
+
 def dispatch(store, gate, request):
     if not isinstance(request, dict) or set(request) != {'channel', 'action', 'data'}:
         raise ApiError('VALIDATION_ERROR', '入口請求格式錯誤')
@@ -257,6 +264,8 @@ def dispatch(store, gate, request):
         raise ApiError('FORBIDDEN', '入口來源未開放')
     if action in ('preview', 'record'):
         return transact(store, gate, request)
+    if action == 'notification' and channel == 'iphone':
+        return notify(store, gate, data)
     if action == 'report' and channel != 'iphone' and isinstance(data, dict) and set(data) == {'from', 'to', 'currency'}:
         with store.reading() as connection:
             return report(connection, urlencode(data))

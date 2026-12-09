@@ -87,3 +87,5 @@ JSON
 ### 正式啟用的交接
 
 新版服務可由操作員放置 root 管理的 `/etc/finova-instance/credentials/cli-allowed-signers` 後啟用 `cli.sock`。檔案採 OpenSSH allowed signers 格式，principal 為 `finova-owner`，內容只有擁有人核准公鑰。現有消費入口仍使用原本的 `ledger.sock`。擁有人若使用已載入 SSH agent 的對應私鑰，可把 `--identity` 指到部署主機的 `/etc/finova-instance/credentials/cli-approval-owner.pub`，由 agent 代簽。正式部署和端到端驗收遵循既有換版流程。
+
+通知草稿使用同一個 iPhone intake 與簽署方式，`event_type` 為 `finance_notification`，只接受 `app`、`title`、`body`。runtime 只對 `iphone` 通道開放 `notification` 操作，草稿存在 `meta` 的 `finova.notification-draft.v1:` 命名空間，不寫入交易或 raw events。 [通知草稿設定](../iphone/README.md#finova-通知草稿ios-27)

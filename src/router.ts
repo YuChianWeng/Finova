@@ -27,6 +27,7 @@ const TABLE: [RegExp, string, string[]][] = [
   [/^\/settings\/templates$/, "templates", []],
   [/^\/settings\/card-statements$/, "card-statements", []],
   [/^\/settings\/receivables$/, "obligations", []],
+  [/^\/settings\/notification-drafts$/, "notification-drafts", []],
   [/^\/settings\/exchange$/, "exchange", []],
   [/^\/settings$/, "settings", []],
   [/^\/settings\/accounts\/cleanup$/, "account-cleanup", []],

@@ -15,7 +15,7 @@ from ledger_api.service import LedgerService
 from ledger_api.money import format_minor
 
 BASE='/api/ledger/portal/'
-READS={'report','settings','trash','metadata','accounts','search','export','suggestions','templates','balance-series','account-operations','organization','cards','card-statement','fx','planning','budget','project-detail','reminders','record-extras','receipt-photo','obligations','trash-schedule'}
+READS={'report','settings','trash','metadata','accounts','search','export','suggestions','templates','balance-series','account-operations','organization','cards','card-statement','fx','planning','budget','project-detail','reminders','record-extras','receipt-photo','obligations','trash-schedule','notification-drafts'}
 PLANNING_ACTION=re.compile(BASE+r'planning/(budget|budget-remove|project|project-budget|project-budget-remove|goal|goal-entry|reminder-settings|rule|rule-confirm|rule-skip)\Z')
 CARD_ACTION=re.compile(BASE+r'cards/(refund|preview|import|match|unmatch|ignore|finalize|reopen)\Z')
 FX_ACTION=re.compile(BASE+r'fx/(preview|confirm|account)\Z')
@@ -29,13 +29,15 @@ MANAGE=re.compile(BASE+r'(categories|tags)/(create|update|delete)\Z')
 MUTATION=re.compile(BASE+r'transactions/([1-9][0-9]{0,15})/(update|delete|restore)\Z')
 RECORD_EXTRAS=re.compile(BASE+r'record-extras/(edit|attachment|remove-attachment)\Z')
 OBLIGATIONS=re.compile(BASE+r'obligations/(open|settle|reverse)\Z')
+NOTIFICATION_DRAFTS=re.compile(BASE+r'notification-drafts/(dismiss)\Z')
 HISTORY=re.compile(BASE+r'transactions/([1-9][0-9]{0,15})/history\Z')
 NOTICE='依帳本既有紀錄計算；已知缺漏月份、待分類資料及舊生活費重複收入尚未校正。未匯入或未記錄的收支不在統計內。'
 
 
 def route(path,method,query):
     for prefix,pattern in (('cards',CARD_ACTION),('fx',FX_ACTION),('planning',PLANNING_ACTION),
-                           ('record-extras',RECORD_EXTRAS),('obligations',OBLIGATIONS)):
+                           ('record-extras',RECORD_EXTRAS),('obligations',OBLIGATIONS),
+                           ('notification-drafts',NOTIFICATION_DRAFTS)):
         if match:=pattern.fullmatch(path):
             if query:return None
             if method!='POST':raise ApiError('METHOD_NOT_ALLOWED','此操作須明確送出',status=405)
@@ -200,6 +202,11 @@ def read(c,matched,query):
     if name=='trash-schedule' and not query:
         from finova_bridge.trash_maintenance import schedule
         return schedule(c)
+    if name=='notification-drafts' and not query:
+        from finova_bridge.notification_drafts import listing
+        from finance_core.errors import WriteError
+        try:return listing(c)
+        except WriteError as error:raise ApiError(error.api_code,error.message,details=error.details) from None
     if name=='obligations' and not query:
         from finova_bridge.obligations import listing
         return listing(c)

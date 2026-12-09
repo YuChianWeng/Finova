@@ -72,6 +72,9 @@ def listing(c,now):
     for goal in planning.savings(c,now,account_options(c,now=now)['accounts']):
         if goal['status']=='active' and goal['behind']:
             add('goal',goal['name']+'進度落後','期限 '+goal['deadline'])
+    from .notification_drafts import waiting as notices
+    waiting=notices(c)
+    if waiting:add('notification',f'{waiting} 筆通知草稿待確認','iPhone 刷卡通知')
     from .obligations import listing as obligations
     for item in obligations(c)['rows']:
         if item['outstanding'] and item['due'] and item['due']<=(today+timedelta(days=7)).isoformat():

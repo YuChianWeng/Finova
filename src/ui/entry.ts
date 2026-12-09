@@ -89,10 +89,12 @@ function fromTx(t: L.TransactionDetail | L.Transaction, copy = false): Entry {
 }
 
 /* ------------------------------------------------------------ open */
-export async function openEntry(o: { id?: number; copy?: boolean; type?: Kind; prefill?: Partial<Entry>; target?: "sheet" | "page" } = {}) {
+export async function openEntry(o: { id?: number; copy?: boolean; keep?: boolean; type?: Kind; prefill?: Partial<Entry>; target?: "sheet" | "page" } = {}) {
   if (IOS_PWA) {
     if (!app.catalog) return;
     E = o.copy && o.prefill ? {...blank(),...o.prefill,key:newIdempotencyKey(),target:'page',mode:'new',date:today(),time:nowTime(),busy:false,pick:null} : { ...blank(o.type), target: "page" };
+    // A notification draft keeps its own key and time so a resend records it once.
+    if (o.keep && o.prefill?.key && o.prefill.date && o.prefill.time) Object.assign(E, { key: o.prefill.key, date: o.prefill.date, time: o.prefill.time });
     const a = accOpt(o.prefill?.acc);
     if (a?.can_record && privateGroups().includes(a.group) && !a.is_archived && (a.group!=='credit_card'||E.type==='expense')) {
       E.acc = a.account_key;

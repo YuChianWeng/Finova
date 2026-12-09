@@ -54,8 +54,10 @@ import {FxPanel} from './ui/fx-panel';
 import {PlanningPanel,type BudgetData,type Reminders,type PlanAction} from './ui/planning-panel';
 import {RecordExtrasPanel} from './ui/record-extras';
 import {ObligationsPanel} from './ui/obligations';
+import {NotificationDraftsPanel} from './ui/notification-drafts';
 const recordExtras=new RecordExtrasPanel(()=>canSend()&&!!detail?.item,()=>paint());
 const obligations=new ObligationsPanel(()=>canSend()&&current().name==='obligations',()=>paint(),()=>void readLedger());
+const notificationDrafts=new NotificationDraftsPanel(()=>canSend()&&current().name==='notification-drafts',()=>paint());
 const planningPanel=new PlanningPanel(()=>canSend()&&current().name==='planning',()=>paint(),()=>void readLedger());
 import type {CardAction} from './ui/card-panel';
 const cardPanel=new CardPanel(()=>canSend()&&current().name==='card-statements',()=>paint(),()=>void readLedger());
@@ -194,7 +196,7 @@ function activeTab(): Tab {
   if(expanded()){
     if(name==='overview')return 'home';
     if(name==='reports')return 'reports';
-    if(['settings','trash','more','categories','tags','templates','settings-accounts','opening','account-tools','account-cleanup','card-statements','exchange','obligations'].includes(name))return 'settings';
+    if(['settings','trash','more','categories','tags','templates','settings-accounts','opening','account-tools','account-cleanup','card-statements','exchange','obligations','notification-drafts'].includes(name))return 'settings';
   }
   return 'daily';
 }
@@ -277,6 +279,7 @@ function paint() {
     if(screen==='planning'&&capabilities?.features.planning&&!historyOpen){$('#view')!.innerHTML=planningPanel.render(app.online);return;}
     if(screen==='card-statements'&&capabilities?.features.card_statements){$("#view")!.innerHTML=cardPanel.render(app.online);return;}
     if(screen==='obligations'&&capabilities?.features.obligations){$('#view')!.innerHTML=obligations.render(app.online);return;}
+    if(screen==='notification-drafts'&&capabilities?.features.notification_drafts){$('#view')!.innerHTML=notificationDrafts.render(app.online,app.catalog);return;}
     if(screen==='exchange'&&capabilities?.features.fx_transfer){$("#view")!.innerHTML=fxPanel.render(app.online,app.catalog);return;}
     $("#view")!.innerHTML = historyOpen ? paintHistory() : current().name==='templates'&&capabilities?.features.templates_write ? templatePage(templatesData,app.catalog,templateDraft,templateMessage,templateBusy,templateUncertain,app.online)+(templateReturn?'<button class="btn" data-a="template-return">返回原記帳表單</button>':'') : capabilities?.features.accounts_write&&accountRoutes.includes(current().name) ? paintAccountRoute() : ['categories','tags'].includes(current().name) ? metadataPage(current().name as 'categories'|'tags',metadata,metadataDraft,portalMessage,metadataBusy,metadataUncertain,app.online,!!capabilities?.features.category_structure) : current().name==='trash'&&expanded() ? trashPage(trashItems,portalMessage,mutationBusy||bulkRestore.confirming||!app.online)+(capabilities?.features.bulk_financial?bulkRestore.render(trashItems??[],null,portalBusy||mutationBusy||!app.online):'') : tab==='home' ? paintHome() : tab==='reports' ? reportPage(pageReport,reportFrom,reportTo,portalMessage,portalBusy,capabilities?.features.report_currency?{currency:reportCurrency,excludeProjects:excludeProjectSpend,currencies:app.catalog?.currencies.map(c=>c.code)??['TWD']}:undefined) : tab==='settings' ? paintSettings(screen) : tab === "accounts" ? paintAccounts() : paintDaily();
     const trend=$<HTMLElement>('#report-trend');
@@ -423,6 +426,7 @@ function paintSettings(screen:string){
     capabilities?.features.planning?'<a class="btn" href="/finance/planning">預算、專案與目標</a>':'',
     capabilities?.features.card_statements?'<a class="btn" href="/finance/settings/card-statements">信用卡帳單與對帳</a><a class="btn" href="/finance/settings/exchange">跨幣別轉帳</a>':'',
     capabilities?.features.obligations?'<a class="btn" href="/finance/settings/receivables">應收應付</a>':'',
+    capabilities?.features.notification_drafts?'<a class="btn" href="/finance/settings/notification-drafts">通知草稿</a>':'',
   ].join('');
   const organization=isSettings&&capabilities?.features.organization?organizationPanel.render(app.online):'';
   return `<div class="finance-stack">${main}${isSettings&&links?`<section class="card"><h2 class="h2">帳務工具</h2><div class="finance-controls">${links}</div></section>`:''}
@@ -607,6 +611,7 @@ async function loadPortal(force=false) {
   if(route==='card-statements'&&capabilities?.features.card_statements)return cardPanel.load();
   if(route==='exchange'&&capabilities?.features.fx_transfer)return fxPanel.load();
   if(route==='obligations'&&capabilities?.features.obligations)return obligations.load();
+  if(route==='notification-drafts'&&capabilities?.features.notification_drafts)return notificationDrafts.load();
   if(route==='templates'&&capabilities?.features.templates_write)return loadTemplates();
   if(capabilities?.features.accounts_write&&accountRoutes.includes(route))return loadAccounts();
   if(!['overview','reports','settings','trash','more','categories','tags'].includes(route))return;
@@ -787,6 +792,19 @@ function startTemplate(data:TemplateBody,name:string){
  templateDraft={id:'webtpl:'+crypto.randomUUID(),name,template:structuredClone(data)};
  navigate('/settings/templates');
 }
+async function useNotice(id:string){
+  if(!canSend()||notificationDrafts.busy)return;
+  const owner=generation;
+  try{
+    app.catalog=privateCatalog(await api.catalog());
+    if(owner!==generation||!canSend())return;
+    const draft=notificationDrafts.prefill(id,app.catalog);
+    if(!draft)return;
+    navigate('/new');
+    await openEntry({copy:true,keep:true,prefill:{type:'expense',tab:'expense',amt:draft.amt,cur:draft.cur,acc:draft.acc||null,cat:draft.cat||null,m:draft.m,note:'',tags:[],proj:'',key:draft.key,date:draft.date,time:draft.time},target:'page'});
+  }catch{if(owner===generation&&live())notificationDrafts.fail('無法開啟記帳表單，請重新讀取。');}
+}
+
 async function useTemplate(id:string){
  if(!canSend()||templateBusy||templateUncertain)return;
  const owner=generation;templateBusy=true;templateMessage='';paint();
@@ -906,6 +924,10 @@ actions({
   "extras-retry"(){return recordExtras.retry();},
   "trash-schedule-retry"(){return organizationPanel.schedule();},
   "obligation-load"(){return obligations.load();},
+  "notice-load"(){return notificationDrafts.load();},
+  "notice-retry"(){return notificationDrafts.retry();},
+  "notice-dismiss"(el){if(el.dataset.id&&window.confirm('略過這筆通知？不會建立紀錄。'))return notificationDrafts.dismiss(el.dataset.id);},
+  "notice-use"(el){return useNotice(el.dataset.id??'');},
   "obligation-retry"(){return obligations.retry();},
   "obligation-cancel"(){obligations.cancel();},
   "obligation-open"(el){
@@ -1089,7 +1111,7 @@ startEvents();
 startRouter(() => {
   openPlanningAlerts=current().name==='planning'&&current().query.get('tab')==='alerts';
   if (current().name !== 'accounts') resetPortfolioValue();
-  recordExtras.reset();if(current().name!=='obligations')obligations.reset();
+  recordExtras.reset();if(current().name!=='obligations')obligations.reset();if(current().name!=='notification-drafts')notificationDrafts.reset();
   templateTurn++;if(!templateRequest&&!templateUncertain)templateBusy=false;
   if(!templateBusy&&!templateUncertain&&current().name!=='templates')templateDraft=null;
   if(!['templates','new'].includes(current().name))templateReturn=null;
