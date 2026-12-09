@@ -38,6 +38,7 @@ python3 integrations/iphone/build-shortcut.py --notification Finova-Notice-unsig
 1. 捷徑 App →「自動化」→「+」→「收到通知時」，加入「國泰 CUBE」與「玉山 Wallet」，設定為「立即執行」，關閉「執行時通知」。
 2. 動作加入「文字」，內容依序放入自動化的「通知」→「標題」、換行、「通知」→「內文」。
 3. 再加入「執行捷徑」→「Finova 通知草稿」，輸入選上一步的「文字」。
+   只選這兩個 App。同一筆消費也會出現在「CUBE Rewards」、玉山「e.Fingo」、Apple 錢包與國泰 LINE 官方帳號的通知裡，一起加入會變成重複草稿。Apple 錢包的外幣通知（例如 `US$21.00`）也不是實際入帳的台幣金額。
 4. 「設定」→「通知」→ 兩個 App 的通知傳送方式設為「立即傳送」。「摘要排程」中的通知不會觸發自動化。
 
 ## 行為

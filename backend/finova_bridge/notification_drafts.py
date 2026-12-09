@@ -31,7 +31,7 @@ STORED = {'id', 'received_at', 'occurred_at', 'app', 'title', 'body', 'amount', 
           'card_hint', 'bank', 'refund', 'ambiguous', 'fingerprint'}
 
 # At most ten integer digits, matching the web amount limit; longer runs are not amounts.
-NUMBER = r'(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3}){1,3}(?:\.[0-9]{1,4})?|[0-9]{1,10}(?:\.[0-9]{1,4})?)(?![0-9])'
+NUMBER = r'(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3}){1,3}(?:\.[0-9]{1,4})?|[0-9]{1,10}(?:\.[0-9]{1,4})?)(?![0-9])(?!\s*[%％])'
 MAXIMUM = Decimal('9999999999.9999')
 CURRENCY_WORDS = (
     (r'NT\$|NTD|TWD|新臺幣|新台幣|臺幣|台幣', 'TWD'), (r'US\$|USD|美元|美金', 'USD'),

@@ -219,3 +219,17 @@ def test_time_or_card_digits_before_currency_are_not_amounts(body, amount, curre
 
 def test_foreign_words_inside_names_do_not_warn():
     assert drafts.read_notice('CUBE', '', '於 EUROPA CAFE 消費 NT$120', NOW)['ambiguous'] is False
+
+
+@pytest.mark.parametrize('title, body, expected', [
+    ('國泰世華', '【刷卡通知】金額NT$695元\n卡號末四碼1234於 2026/12/01 12:32在\nOPENAI *CHATGPT SUBSCR 刷卡。'
+     '立即以點數即時折抵，最高可折抵消費金額30%，點擊查看消費明細',
+     {'amount': '695', 'currency': 'TWD', 'merchant': 'OPENAI *CHATGPT SUBSCR', 'card_hint': '1234',
+      'bank': '國泰', 'refund': False, 'ambiguous': False, 'occurred_at': '2026-12-01T12:32:00+08:00'}),
+    ('玉山銀行', '信用卡消費135元通知',
+     {'amount': '135', 'currency': 'TWD', 'merchant': None, 'card_hint': None, 'bank': '玉山',
+      'refund': False, 'ambiguous': False, 'occurred_at': '2026-12-01T12:40:00+08:00'}),
+])
+def test_reads_real_cube_and_esun_wallet_notices(title, body, expected):
+    """Shapes copied from real notifications; a percentage is never a second amount."""
+    assert drafts.read_notice('', title, body, NOW) == expected
