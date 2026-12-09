@@ -47,6 +47,7 @@ export const api = {
   portalTemplateWrite: (action:'create'|'update'|'delete',body:unknown) => post<{status:string;id:string}>('/portal/templates/'+action,body),
   portalSuggestions: (q:string,type:'expense'|'income') => get<{rows:L.MerchantSuggestion[]}>('/portal/suggestions',{q,type,limit:5}),
   portalAccounts: () => get<import('../ui/account-pages').AccountsData>('/portal/accounts'),
+  portalPortfolioValue: () => get<import('../types/portal').PortfolioValue>('/portal/portfolio-value'),
   portalAccountWrite: (path:string,body:unknown) => post<{status:string;id:string}>(`/portal/${path}`,body),
   portalAccountPreview: (kind:'opening'|'reconcile',body:unknown) => post<import('../ui/account-pages').BalancePreview>(`/portal/${kind}/preview`,body),
   portalTransfer: (body:L.CreateTransferRequest) => post<{status:'created'|'duplicate';legs:L.Transaction[];fee_id:number|null}>('/portal/transfers',body),

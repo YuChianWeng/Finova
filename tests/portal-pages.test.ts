@@ -1,6 +1,7 @@
 import {expect,it} from 'vitest';
 import {homePage,reportPage,reportKpis,trashPage,type PortalReport} from '../src/ui/portal-pages';
 import {privateNav} from '../src/ui/private-ledger';
+import {trendPoints} from '../src/ui/report-trend';
 const report:PortalReport={from:'2026-11-01',to:'2026-11-30',granularity:'day',
   kpi:{income:{TWD:'100',USD:'5'},expense:{TWD:'12.3',USD:'2'},net:{TWD:'87.7',USD:'3'},savings_rate:.877},
   series:[{date:'2026-11-01',income:'100',expense:'12.3'}],categories:[{category_key:'food',name:'<img src=x>',amount:'12.3',ratio:1}],
@@ -19,7 +20,9 @@ it('renders separate currency totals and reveals report scope without inventing 
   const html=reportKpis(report);
   expect(html).toContain('aria-label="TWD 收支"');expect(html).toContain('aria-label="USD 收支"');
   expect(html).toContain('收支結餘');expect(html).not.toContain('總資產');
-  expect(homePage(report,'')).toContain('帳戶餘額另待期初與對帳確認');
+  const home=homePage(report,'',{recent:'<h2>最近 5 筆</h2>'});
+  expect(home).not.toMatch(/FINOVA · 生活帳本|把每一筆收支記清楚|帳戶餘額另待期初與對帳確認/);
+  expect(home.indexOf('收支結餘')).toBeLessThan(home.indexOf('最近 5 筆'));
 });
 it('escapes all report labels, keeps exact text amounts and exposes chart data as a table',()=>{
   const html=reportPage(report,report.from,report.to,'',false);
@@ -32,6 +35,16 @@ it('does not show an empty report as if a failed request returned zero',()=>{
   const html=reportPage(null,report.from,report.to,'讀取失敗',false);
   expect(html).toContain('讀取失敗');expect(html).not.toContain('收支結餘');
   expect(trashPage(null,'離線',false)).toContain('離線');
+});
+
+it('preserves full first and last month ranges and exact signed cumulative amounts',()=>{
+  const crossYear={...report,from:'2026-11-26',to:'2027-01-04',granularity:'month',
+    series:[{date:'2026-11-26',income:'0.10',expense:'0.30'},{date:'2026-12-01',income:'0.20',expense:'0'},
+      {date:'2027-01-01',income:'0.33',expense:'0.12'}]};
+  expect(trendPoints(crossYear).map(p=>[p.from,p.to,p.cumulative])).toEqual([
+    ['2026-11-26','2026-11-30','-0.2'],['2026-12-01','2026-12-31','0'],['2027-01-01','2027-01-04','0.21'],
+  ]);
+  expect(reportPage(crossYear,crossYear.from,crossYear.to,'',false)).toContain('2027-01-01 ～ 2027-01-04');
 });
 
 import {metadataPage,type Metadata} from '../src/ui/metadata-pages';

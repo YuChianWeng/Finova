@@ -46,7 +46,7 @@
   "local_changes": [
     "finance_core/write.py: optional create replay guard, lifecycle scope guards under the write lock, and pre-commit gate callbacks; core retains all writes and commit/rollback",
     "finance_core: owner metadata audit/revisions and atomic transfer fee lifecycle; optional transfer gate callbacks; upstream default fee policy remains unchanged",
-    "finance_core/accounts_write.py: explicit account revisions, opening previews and locked reconciliation; schema unchanged",
+    "finance_core/accounts_write.py: account revisions and original-currency archiving, opening previews and locked reconciliation; schema unchanged",
     "finance_core/write.py: opt-in complete existing transfer replay after account archive; fresh keys still require active accounts"
   ],
   "production_connected": false,
@@ -59,7 +59,7 @@
   "patch_sha256": "a55bcbb2434d2f4c2ff9add005ec8acee78ca5cc5c0be45accf064d4ec7d9c2c",
   "local_additions_sha256": {
     "finance_core/metadata_write.py": "16f2aad1b10e4956616043c6a071820c28e28a6322c1a00bfddba29a5f7a3012",
-    "finance_core/accounts_write.py": "58ddbebcb5c20487393e804b57118c7fb010f3196db5b2a3fbe9f4269bf2c8ce"
+    "finance_core/accounts_write.py": "f78f904b79e8095011ef53176efdc1b690070519c2ee783e25c4ec44af85fabb"
   },
   "privacy_redactions": [
     "Deployment-specific account keys and client identifiers are public placeholders; private packaging restores the local bindings.",

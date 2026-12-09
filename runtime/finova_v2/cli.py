@@ -36,6 +36,7 @@ WRITES = {
     'tx-restore': 'transactions/{id}/restore',
     'transfer-create': 'transfers',
     'account-create': 'accounts/create', 'account-update': 'accounts/update',
+    'account-archive': 'accounts/archive',
     'opening-confirm': 'opening/confirm', 'opening-batch-confirm': 'opening-batch/confirm',
     'reconcile-confirm': 'reconcile/confirm',
     'cleanup-confirm': 'account-cleanup/confirm',

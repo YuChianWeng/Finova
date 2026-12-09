@@ -14,7 +14,8 @@ from finova_v1.store import TAIPEI
 from finova_v1.runtime import (StartupError,require_runtime,browser_owner,check_pinned_writer)
 from .store import Store
 from .projection import Projection
-from .consumers import production_listener
+from .consumers import PRODUCTION_DB, production_listener
+from .portfolio_value import host_projection
 from .trusted_device import TrustedDeviceOwner, TrustedDeviceServer, validate_socket_path
 
 
@@ -63,7 +64,8 @@ def serve(prepared,flags,emit,*,projection=None):
     consumers=production_listener(store,gate) if projection is None else nullcontext()
     trusted = isinstance(owner, TrustedDeviceOwner)
     server_type = TrustedDeviceServer if trusted else Server
-    with server_type(endpoint,owner,frontend,store,gate,projection=projection or Projection()) as server, consumers:
+    views = projection or (host_projection() if store.path == PRODUCTION_DB else Projection())
+    with server_type(endpoint,owner,frontend,store,gate,projection=views) as server, consumers:
         listener = 'trusted_device_socket=ready' if trusted else f'loopback_port={server.server_port}'
         emit(f'FINOVA_READY {listener} writes={"on" if gate.enabled() else "off"}')
         try:

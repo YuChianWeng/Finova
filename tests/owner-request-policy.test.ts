@@ -45,9 +45,10 @@ it('pins account and balance preview/confirm endpoints without permitting arbitr
   const fetcher=vi.fn().mockResolvedValueOnce(reply({authenticated:true,access_token:'D'.repeat(43),expires_in:60})).mockImplementation(async()=>reply({}));vi.stubGlobal('fetch',fetcher);
   const {loginOwner,ownerLedgerFetch,lockOwner}=await import('../src/api/owner');await loginOwner('synthetic');
   await ownerLedgerFetch('/api/ledger/portal/accounts','GET');
-  for(const path of ['accounts/create','accounts/update','opening/preview','opening/confirm','reconcile/preview','reconcile/confirm'])await ownerLedgerFetch('/api/ledger/portal/'+path,'POST',{});
-  for(const [path,method] of [['accounts/delete','POST'],['accounts/update','PATCH'],['accounts/create?x=1','POST'],['accounts','POST'],['opening/confirm','GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
-  expect(fetcher).toHaveBeenCalledTimes(8);lockOwner();
+  await ownerLedgerFetch('/api/ledger/portal/portfolio-value','GET');
+  for(const path of ['accounts/create','accounts/update','accounts/archive','opening/preview','opening/confirm','reconcile/preview','reconcile/confirm'])await ownerLedgerFetch('/api/ledger/portal/'+path,'POST',{});
+  for(const [path,method] of [['accounts/delete','POST'],['accounts/update','PATCH'],['accounts/create?x=1','POST'],['accounts/archive?x=1','POST'],['accounts/archive','GET'],['accounts','POST'],['opening/confirm','GET'],['portfolio-value','POST'],['portfolio-value?symbol=TEST01','GET']])expect(()=>ownerLedgerFetch('/api/ledger/portal/'+path,method,{})).toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(10);lockOwner();
 });
 
 it('sets strict-origin only on pinned HTTPS owner POSTs without changing their transport or GETs', async () => {

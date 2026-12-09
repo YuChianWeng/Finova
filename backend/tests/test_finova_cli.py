@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from backend.tests.test_accounts_batch import inputs, new
-from backend.tests.test_card_and_fx import card, CARD, MONTH, DAY, get, transfer_body
+from backend.tests.test_card_and_fx import card, CARD, MONTH, DAY, foreign, get, post, transfer_body
 from backend.tests.test_consumer_entries import Gate
 from backend.tests.test_daily_batch import key, tagbody
 from backend.tests.test_legacy_bridge import frozen, payload, templates
@@ -140,6 +140,42 @@ def test_cli_trade_and_attachment_boundaries(ledger, local_cli, tmp_path):
         call('receipt-remove', {'id': tx['id'], 'photo': photo_id, 'expected_revision': fields['revision'],
                                 'idempotency_key': key()}, apply=True)
         assert not call('receipt-info', {'id': tx['id']})['photos']
+
+
+def test_cli_and_web_share_foreign_archive_restore_and_history(ledger, local_cli):
+    usd = foreign(ledger, '2.50')
+    expense = payload(account_key=usd, currency='USD', amount='2.50',
+                      occurred_at=DAY + 'T09:00:00+08:00')
+    with local_cli(ledger) as (call, gate, _):
+        assert 'account-archive' in call('commands')['apply']
+        original = call('tx-create', expense, apply=True)['transaction']
+        row = call('accounts')['foreign_accounts'][0]
+        assert (row['id'], row['archived'], row['balance']) == (usd, False, '0')
+        archive = {'id': usd, 'expected_revision': row['revision'], 'archived': True, 'idempotency_key': key()}
+        assert call('account-archive', archive, status=4)['code'] == 'APPLY_REQUIRED'
+        gate.enabled = False
+        assert call('account-archive', archive, apply=True, status=2)['code'] == 'METHOD_NOT_ALLOWED'
+        gate.enabled = True
+        assert call('account-archive', archive, apply=True)['status'] == 'updated'
+        assert call('account-archive', archive, apply=True)['status'] == 'duplicate'
+        assert call('account-archive', archive | {'idempotency_key': key()}, apply=True, status=3)['code'] == 'VERSION_CONFLICT'
+        archived = get(ledger, 'accounts')['foreign_accounts'][0]
+        assert archived['archived'] is True and archived['balance'] == '0'
+        assert usd not in {a['id'] for a in get(ledger, 'fx')['accounts']}
+        assert usd not in {a['account_key'] for a in call('catalog')['accounts']}
+        assert call('tx-create', expense | {'idempotency_key': key()}, apply=True, status=2)['code'] == 'UNKNOWN_ACCOUNT'
+        query = PERIOD | {'account': usd, 'currency': 'USD'}
+        history = call('search', query)
+        assert [item['id'] for item in history['rows']] == [original['id']]
+        assert history['summary']['expense'] == '2.5'
+        assert post(ledger, 'accounts/archive', archive | {'expected_revision': archived['revision'],
+                                                           'archived': False, 'idempotency_key': key()})['status'] == 'updated'
+        assert call('accounts')['foreign_accounts'][0]['archived'] is False
+        assert call('account-archive', archive, apply=True)['status'] == 'duplicate'
+        assert call('accounts')['foreign_accounts'][0]['archived'] is False
+        assert usd in {a['id'] for a in get(ledger, 'fx')['accounts']}
+        with ledger.reading() as connection:
+            assert audit(connection).ok
 
 
 def test_cli_card_import_and_planning(card, local_cli, tmp_path):

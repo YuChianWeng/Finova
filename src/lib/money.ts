@@ -38,6 +38,10 @@ export const neg = (a: string) => fromUnits(-toUnits(a));
 export const abs = (a: string) => fromUnits(toUnits(a) < 0n ? -toUnits(a) : toUnits(a));
 export const cmp = (a: string, b: string) => { const d = toUnits(a) - toUnits(b); return d > 0n ? 1 : d < 0n ? -1 : 0; };
 export const sign = (a: string | null | undefined) => cmp(a ?? "0", "0");
+export const moneyTone = (a: string|null|undefined) => {
+  const direction = sign(a);
+  return direction > 0 ? 'money-positive' : direction < 0 ? 'money-negative' : '';
+};
 export const isZero = (a: string | null | undefined) => sign(a) === 0;
 export const num = (a: string | null | undefined) => Number(a ?? 0); // 只用於圖表比例
 
