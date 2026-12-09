@@ -1,6 +1,6 @@
 # Finova 正式版使用與維護手冊
 
-2026.12.08-W 使用 SQLite schema 2。Web、CLI、MCP、n8n 和 iPhone 捷徑共用同一帳本。W 版更新首頁、帳戶總覽和報表。 [T 版交付紀錄](PROGRESS.md#t-其他入口整合)
+2026.12.09-X 使用 SQLite schema 2。Web、CLI、MCP、n8n 和 iPhone 捷徑共用同一帳本。X 版加入 iPhone 刷卡通知草稿。 [T 版交付紀錄](PROGRESS.md#t-其他入口整合)
 
 ## 日常使用
 
@@ -61,6 +61,8 @@ Finova Web 目前允許四台核准裝置直接開啟帳本。每台裝置的 Ta
 回退時先停止服務，將 Serve 的 18450 根路由指回 `http://127.0.0.1:18452`，保留 `/finova-intake`。將 `/opt/finova-instance/runtime.before-trusted-device-20261207` 恢復為正式目錄，停用 `trusted-devices.json` 和 `finova-instance.service.d/trusted-device.conf`，重新載入 systemd 並啟動。核對原登入、寫入閘門及帳本 schema。部署收據保存在本機私有的 `stock-watch/backend/.local/finova-device-release-2026-12-07/`。
 
 ### 檢查與發布
+
+X 版於 2026-12-09 切換，同時更新 n8n intake 以接受 `finance_notification`。核對正式首頁、報表、指定裝置讀取、通知草稿讀取、CLI 及 iPhone 入口後，恢復原本的寫入狀態。帳本 inode、schema 及原有路由已核對，回退程式位置記錄在部署主機的私有發布收據。
 
 W 版於 2026-12-08 切換。核對正式首頁、帳戶總覽、報表、指定裝置讀取、兩項證券報酬率和 CLI 後，恢復原本的寫入狀態。帳本 inode、schema 及原有路由已核對。回退程式位置記錄在部署主機的私有發布收據。
 
