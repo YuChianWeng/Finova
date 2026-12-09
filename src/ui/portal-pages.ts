@@ -1,6 +1,9 @@
 /** Owner portal views. All financial values come from complete server queries. */
 import {esc,ic} from '../lib/dom';
-import {fmt,plain,curInfo} from '../lib/money';
+import {fmt,plain,curInfo,moneyTone} from '../lib/money';
+import {monthOf,monthStart,today,weekStart} from '../lib/dates';
+import {reportTrend} from './report-trend';
+import type {BudgetData,Reminders} from './planning-panel';
 import {href} from '../router';
 import type {Catalog,Transaction} from '../types/ledger';
 
@@ -18,40 +21,88 @@ export type Change={action:string;actor:string;at:string;changed_fields:string[]
 export const reportScope='統計帳本內整段期間的收入與支出，包含借款利息，信用卡退款沖減支出；轉帳、繳卡費、本金、餘額調整及投資帳戶不列入。';
 const amount=(v:string|undefined,c='TWD',decimals?:number)=>esc(decimals===undefined?fmt(v??'0',c):`${v?.startsWith('-')?'−':''}${curInfo(c).symbol} ${plain(v??'0',c,decimals)}`);
 const go=(path:string,label:string,icon:string)=>`<a class="btn" href="${href(path)}">${ic(icon,'s')} ${label}</a>`;
-export function reportKpis(data:PortalReport){
-  const currencies=[...new Set(['TWD',...Object.keys(data.kpi.income),...Object.keys(data.kpi.expense)])];
-  return currencies.map(c=>`<section aria-label="${esc(c)} 收支"><p class="eyebrow">${esc(c)} · ${esc(data.from)} — ${esc(data.to)}</p><div class="portal-kpis">${[['收入',data.kpi.income[c],'portal-income'],['支出',data.kpi.expense[c],'portal-expense'],['收支結餘',data.kpi.net[c],'']].map(([label,value,cls])=>`<div class="card"><span class="mu">${label}</span><strong class="num ${cls}">${amount(value,c,data.currency_decimals?.[c])}</strong></div>`).join('')}</div></section>`).join('');
+export function reportKpis(data:PortalReport, onlyCurrency?:string){
+  const currencies=onlyCurrency?[onlyCurrency]:[...new Set(['TWD',...Object.keys(data.kpi.income),...Object.keys(data.kpi.expense)])];
+  return currencies.map(c=>{
+    const net=data.kpi.net[c];
+    const items=[
+      {label:'收入',value:data.kpi.income[c],cls:'portal-income'},
+      {label:'支出',value:data.kpi.expense[c],cls:'portal-expense'},
+      {label:'收支結餘',value:net,cls:moneyTone(net)},
+    ];
+    return `<section class="finance-kpi-group" aria-label="${esc(c)} 收支"><p class="finance-period"><b>${esc(c)}</b> <span>${esc(data.from)} ～ ${esc(data.to)}</span></p>
+      <div class="portal-kpis">${items.map(({label,value,cls})=>`<div class="card"><span class="mu">${label}</span><strong class="num ${cls}">${amount(value,c,data.currency_decimals?.[c])}</strong></div>`).join('')}</div></section>`;
+  }).join('');
 }
-export function homePage(data:PortalReport|null,status:string){
-  return `<section class="acc-hero"><span class="eyebrow">FINOVA · 生活帳本</span><h2>把每一筆收支記清楚</h2><p class="mu">本月至今日 · 台北時間。收支結餘是期間差額，帳戶餘額另待期初與對帳確認。</p><div class="portal-actions"><button class="btn p" data-a="ios-add">${ic('plus','s')} 記一筆</button>${go('/transactions','查看明細','list')}${go('/reports','查看報表','chart')}</div></section>
-    ${data?reportKpis(data):`<section class="card"><p role="status">${esc(status)}</p><button class="btn" data-a="portal-retry">重新讀取</button></section>`}
-    <section class="card"><h2 class="h2">目前可以做什麼</h2><p>新增原幣收支、轉帳與繳卡費，管理分類／標籤、複製記錄、修正與復原。</p><div class="portal-actions">${go('/accounts','帳戶與餘額','wallet')}${go('/settings/accounts','帳戶管理','wallet')}${go('/settings/accounts/opening','期初設定','wallet')}${go('/reconcile','對帳','scale')}${go('/settings','設定與同步','gear')}</div></section>
-    <section class="card"><p class="sm mu">${esc(data?.coverage.notice??'報表依帳本既有紀錄計算，未記錄的收支不在統計內。')}</p></section>`;
+export type HomeOverview = {
+  recent?:string;
+  stocksLink?:string;
+  canRecord?:boolean;
+  budget?:BudgetData;
+  reminders?:Reminders;
+};
+
+export function homePage(data:PortalReport|null,status:string,options:HomeOverview={}){
+  const monthly=options.budget?.lines.find(line=>line.category===null);
+  const alerts=options.reminders?.rows;
+  const budget=options.budget?`<section class="card home-brief"><div class="finance-card-head"><h2 class="h2">月度預算</h2>${go('/planning','查看預算','target')}</div>
+    ${monthly?`<p class="home-brief-value num ${moneyTone(monthly.remaining)}">${amount(monthly.remaining,options.budget.currency,2)}</p>
+      <p class="mu">剩餘 · 已用 ${amount(monthly.used,options.budget.currency,2)} ／ ${amount(monthly.limit,options.budget.currency,2)}</p>`:'<p class="mu">尚未設定月總預算。</p>'}</section>`:'';
+  const reminders=alerts?`<section class="card home-brief"><div class="finance-card-head"><h2 class="h2">待處理提醒${alerts.length?` <span class="finance-count">${alerts.length}</span>`:''}</h2>${go('/planning?tab=alerts','查看提醒','clock')}</div>
+    ${alerts.length?`<ul class="home-alert-list">${alerts.slice(0,2).map(row=>`<li><b>${esc(row.name)}</b><span class="mu">${esc(row.detail)}</span></li>`).join('')}</ul>`:'<p class="mu">目前沒有待處理提醒。</p>'}</section>`:'';
+  return `<div class="finance-stack">
+    <header class="finance-page-head"><h2>本月收支</h2><div class="finance-controls">
+      <button class="btn p" data-a="ios-add" ${options.canRecord===false?'disabled':''}>${ic('plus','s')} 記一筆</button>
+      ${go('/accounts','帳戶與餘額','wallet')}${go('/reports','報表','chart')}${options.stocksLink??''}
+    </div></header>
+    ${data?reportKpis(data,'TWD'):`<section class="card"><p role="status">${esc(status)}</p><button class="btn" data-a="portal-retry">重新讀取</button></section>`}
+    <div class="home-overview-grid${budget||reminders?' has-side':''}">
+      ${options.recent??''}
+      ${budget||reminders?`<aside class="finance-stack">${budget}${reminders}</aside>`:''}
+    </div>
+    ${foreignHomeTotals(data)}
+  </div>`;
 }
+
+function foreignHomeTotals(data:PortalReport|null){
+  if(!data)return '';
+  const currencies=[...new Set([...Object.keys(data.kpi.income),...Object.keys(data.kpi.expense)])].filter(code=>code!=='TWD');
+  if(!currencies.length)return '';
+  return `<details class="card finance-secondary"><summary>本月外幣收支</summary><div class="finance-stack">
+    ${currencies.map(currency=>reportKpis(data,currency)).join('')}</div></details>`;
+}
+
 export function reportPage(data:PortalReport|null,from:string,to:string,status:string,busy:boolean, options?:{currency:string;excludeProjects:boolean;currencies:string[]}){
-  const select=options?`<label>統計幣別<select class="in" name="currency" ${busy?'disabled':''}>${options.currencies.map(code=>`<option value="${esc(code)}" ${code===options.currency?'selected':''}>${esc(code)}</option>`).join('')}</select></label><label><input type="checkbox" name="exclude_projects" ${busy?'disabled':''} ${options.excludeProjects?'checked':''}> 排除專案支出</label>`:'';
-  const form=`<section class="card"><h2 class="h2">收支報表</h2><div class="portal-actions" aria-label="常用報表期間">${[['today','今天'],['week','本週'],['month','本月'],['year','今年']].map(([v,l])=>`<button class="btn sm" data-a="portal-period" data-key="${v}" ${busy?'disabled':''}>${l}</button>`).join('')}</div>
-    <form id="portal-report-search" class="portal-report-form"><label>開始日期<input class="in" type="date" name="from" value="${esc(from)}" required></label><label>結束日期<input class="in" type="date" name="to" value="${esc(to)}" required></label>${select}<button class="btn p" ${busy?'disabled':''}>${busy?'查詢中…':'查詢報表'}</button></form><p class="xs mu">每次最多 366 天 · 台北時間</p>${status?`<p role="status">${esc(status)}</p>`:''}</section>`;
-  if(!data)return form;
-  const categories=data.categories;
+  const select=options?`<label>統計幣別<select class="in" name="currency" ${busy?'disabled':''}>${options.currencies.map(code=>`<option value="${esc(code)}" ${code===options.currency?'selected':''}>${esc(code)}</option>`).join('')}</select></label>
+    <label class="report-checkbox"><input type="checkbox" name="exclude_projects" ${busy?'disabled':''} ${options.excludeProjects?'checked':''}> 排除專案支出</label>`:'';
+  const now=today();
+  const periods=[['today','今天',now],['week','本週',weekStart(now)],['month','本月',monthStart(monthOf(now))],['year','今年',now.slice(0,4)+'-01-01']];
+  const matched=periods.find(([, ,start])=>from===start&&to===now)?.[0];
+  const form=`<section class="card report-filters"><div class="finance-card-head"><h2 class="h2">查詢期間</h2>
+    <div class="finance-segments" aria-label="常用報表期間">${periods.map(([v,l])=>`<button class="btn sm" data-a="portal-period" data-key="${v}" aria-pressed="${v===matched}" ${busy?'disabled':''}>${l}</button>`).join('')}</div></div>
+    <form id="portal-report-search" class="portal-report-form"><label>開始日期<input class="in" type="date" name="from" value="${esc(from)}" max="${esc(now)}" required></label><label>結束日期<input class="in" type="date" name="to" value="${esc(to)}" max="${esc(now)}" required></label>${select}<button class="btn p" ${busy?'disabled':''}>${busy?'查詢中…':'查詢報表'}</button></form>
+    ${status?`<p role="status">${esc(status)}</p>`:''}</section>`;
+  if(!data)return `<div class="finance-stack">${form}</div>`;
   const currency=data.currency??'TWD';
   const show=(value:string)=>amount(value,currency,data.currency_decimals?.[currency]);
   const dimension=`data-currency="${esc(currency)}"`;
   const currencyLabel=currency==='TWD'?'台幣':esc(currency);
-  const foreignDetails=[...new Set([...Object.keys(data.kpi.income),...Object.keys(data.kpi.expense)])].filter(c=>c!=='TWD')
-    .map(c=>`<button class="btn" data-a="report-drilldown" data-currency="${esc(c)}">查 ${esc(c)} 收支明細</button>`).join('');
-  const max=Math.max(1,...data.series.map(p=>Math.max(Number(p.income),Number(p.expense))));
-  const bars=data.series.map((p,index)=>`<div class="portal-chart-col" title="${esc(p.date)} 收入 ${esc(p.income)}／支出 ${esc(p.expense)}"><div class="portal-bar-pair"><i class="portal-bar income" style="height:${Math.max(0,Math.min(100,Number(p.income)/max*100))}%"></i><i class="portal-bar expense" style="height:${Math.max(0,Math.min(100,Number(p.expense)/max*100))}%"></i></div><small>${index%Math.max(1,Math.ceil(data.series.length/5))===0||index===data.series.length-1?esc(p.date.slice(5)):''}</small></div>`).join('');
-  return form+`<section class="card"><div class="portal-actions"><button class="btn" data-a="report-drilldown" data-type="income">查台幣收入明細</button><button class="btn" data-a="report-drilldown">查台幣收支明細</button>${foreignDetails}</div></section>`+reportKpis(data)+`<section class="card"><h2 class="h2">${currencyLabel}收支趨勢</h2><p class="xs mu">綠色：收入 · 紅色：支出 · ${data.granularity==='day'?'每日':'每月'}</p><div class="portal-chart" aria-hidden="true">${bars}</div><details><summary>查看趨勢數字</summary><div class="portal-table-wrap"><table class="portal-table"><thead><tr><th>日期</th><th>收入 ${esc(currency)}</th><th>支出 ${esc(currency)}</th></tr></thead><tbody>${data.series.map(p=>`<tr><td>${esc(p.date)}</td><td>${show(p.income)}</td><td>${show(p.expense)}</td></tr>`).join('')}</tbody></table></div></details></section>
-    <section class="card"><h2 class="h2">${currencyLabel}支出分類</h2>${categories.length?categories.map(c=>`<div class="portal-category"><div><button class="btn sm" data-a="report-drilldown" data-type="expense" ${dimension} data-category="${esc(c.category_key)}">${esc(c.name)} · 查明細</button><b class="num">${show(c.amount)}</b></div><progress value="${Math.max(0,Math.min(1,c.ratio))}" max="1" aria-label="${esc(c.name)} 支出比例"></progress></div>`).join(''):'<p class="mu">這段期間沒有該幣別支出。</p>'}</section>
-    <section class="card"><h2 class="h2">${currencyLabel}消費名稱前十名</h2>${data.merchants.length?`<ul class="portal-simple-list">${data.merchants.map(m=>`<li><span><button class="btn sm" data-a="report-drilldown" data-type="expense" ${dimension} data-merchant="${esc(m.merchant)}">${esc(m.merchant)} · 查明細</button> <small class="mu">${m.count} 筆</small></span><b class="num">${show(m.amount)}</b></li>`).join('')}</ul>`:'<p class="mu">沒有可統計的名稱。</p>'}</section>
-    <section class="card"><p class="sm">${esc(reportScope)}</p><p class="sm mu">其他幣別收支分開列示，趨勢、分類與名稱排行依所選幣別。</p><p class="sm mu">${esc(data.coverage.notice)}</p><p class="xs mu">資料時間：${esc(data.coverage.as_of)}</p></section>`;
+  const width=(ratio:number)=>Math.max(0,Math.min(100,ratio*100));
+  return `<div class="finance-stack">${form}
+    ${reportKpis(data,currency)}
+    ${reportTrend(data,show,dimension)}
+    <div class="finance-split report-breakdown">
+      <section class="card"><h2 class="h2">${currencyLabel}支出分類</h2>${data.categories.length?data.categories.map(c=>`<div class="portal-category"><div><button class="report-item" data-a="report-drilldown" data-type="expense" ${dimension} data-category="${esc(c.category_key)}">${esc(c.name)} ${ic('chev-r','s')}</button><b class="num">${show(c.amount)}</b></div><div class="report-bar" role="meter" aria-label="${esc(c.name)} 支出比例" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${width(c.ratio).toFixed(1)}"><i style="width:${width(c.ratio)}%"></i></div></div>`).join(''):'<p class="mu">這段期間沒有該幣別支出。</p>'}</section>
+      <section class="card"><h2 class="h2">${currencyLabel}消費名稱前十名</h2>${data.merchants.length?`<ul class="portal-simple-list">${data.merchants.map(m=>`<li><span><button class="report-item" data-a="report-drilldown" data-type="expense" ${dimension} data-merchant="${esc(m.merchant)}">${esc(m.merchant)} ${ic('chev-r','s')}</button><small class="mu">${m.count} 筆</small></span><b class="num">${show(m.amount)}</b></li>`).join('')}</ul>`:'<p class="mu">沒有可統計的名稱。</p>'}</section>
+    </div>
+    <details class="card report-notes"><summary>統計口徑與資料範圍</summary><p>${esc(reportScope)}</p><p class="mu">其他幣別收支分開列示，趨勢、分類與名稱排行依所選幣別。</p><p class="mu">${esc(data.coverage.notice)}</p><p class="xs mu">資料更新 ${esc(data.coverage.as_of.replace('T',' ').slice(0,19))}（台北）</p></details>
+  </div>`;
 }
 export function settingsPage(data:PortalSettings|null,catalog:Catalog|null,theme:string,status:string){
   const cats=catalog?.categories.flatMap(c=>[c.name,...c.children.map(k=>'↳ '+k.name)])??[];
   return `<section class="card"><h2 class="h2">顯示與裝置</h2><div class="portal-actions"><button class="btn" data-a="portal-theme" data-key="light" aria-pressed="${theme==='light'}">淺色</button><button class="btn" data-a="portal-theme" data-key="dark" aria-pressed="${theme==='dark'}">深色</button><button class="btn" data-a="portal-theme" data-key="system" aria-pressed="${theme==='system'}">跟隨系統</button></div><p class="sm mu">主題設定儲存在這部裝置。</p><button class="btn" data-a="portal-check-update">檢查 App 更新</button><p role="status">${esc(status)}</p></section>
     <section class="card"><h2 class="h2">帳本與資料</h2><p>時區：Asia/Taipei · 依帳戶原幣記帳</p><p>${data?`目前帳本 ${data.records} 筆紀錄`:'正在讀取帳本狀態…'}</p><div class="portal-actions">${go('/settings/trash','最近刪除 · 30 天內復原','trash')}${go('/accounts','帳戶與餘額','wallet')}${go('/settings/accounts','帳戶管理','wallet')}${go('/settings/accounts/opening','期初設定','wallet')}${go('/reconcile','對帳','scale')}${go('/settings/categories','分類管理','grid')}${go('/settings/tags','標籤管理','tag')}${go('/settings/templates','常用記帳範本','star')}</div><p class="sm mu">${esc(data?.data_notice??'依帳本既有紀錄顯示。')}</p><p class="sm mu">期初確認後可查看帳面餘額；對帳差異可保留待查或明確建立調整。分類與標籤可由上方管理。</p></section>
-    <section class="card"><h2 class="h2">目前記帳分類</h2><div class="portal-catalog">${cats.map(n=>`<span>${esc(n)}</span>`).join('')}</div></section><p class="xs mu">Finova · 2026.12.03-T</p>`;
+    <section class="card"><h2 class="h2">目前記帳分類</h2><div class="portal-catalog">${cats.map(n=>`<span>${esc(n)}</span>`).join('')}</div></section><p class="xs mu">Finova · 2026.12.08-W</p>`;
 }
 export function trashPage(items:TrashItem[]|null,status:string,busy:boolean){
   return `<section class="card"><h2 class="h2">最近刪除</h2><p class="sm mu">可復原支援的收支及轉帳，刪除後 30 天內有效。轉帳包含兩個帳戶及原手續費，整組復原。復原沿用原紀錄，不會重複新增。</p><p role="status">${esc(status)}</p>${items?items.length?`<ul class="portal-simple-list">${items.map(t=>`<li><div><b>${esc(t.merchant||'未命名紀錄')}</b><small>${esc(t.date)} · ${t.type==='credit_card_payment'?'繳卡費':t.type==='transfer'?'轉帳':t.type==='income'?'收入':t.type==='adjustment'?'信用卡退款':'支出'} · ${amount(t.amount,t.currency)}</small><small>可復原至 ${esc(t.purge_after.slice(0,10))}</small></div><button class="btn sm" data-a="portal-restore" data-id="${t.id}" ${busy?'disabled':''}>復原</button></li>`).join('')}</ul>`:'<p>目前沒有可復原的紀錄。</p>':'<p>正在讀取最近刪除…</p>'}<button class="btn" data-a="portal-retry" ${busy?'disabled':''}>重新讀取</button></section>`;

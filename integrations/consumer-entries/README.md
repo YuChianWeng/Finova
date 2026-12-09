@@ -74,6 +74,7 @@ JSON
 | --- | --- |
 | `tx-detail`、`tx-changes`、`tx-copy`、`tx-update`、`tx-delete`、`tx-restore` | 都帶 `id`。修改與刪除帶 `expected_version`，修改另帶 `patch`。 |
 | `transfer-create`、`fx-preview` | `type`、`idempotency_key`、`from_account_key`、`to_account_key`、`amount_out`、`occurred_at`。跨幣別帶 `amount_in`。手續費透過 `fee.amount` 和 `fee.category_key` 帶入。 |
+| `account-archive` | 先用 `accounts` 從 `accounts` 或 `foreign_accounts` 取得帳戶 `id` 和 `revision`。提交時帶 `id`、`expected_revision`、`idempotency_key` 和 JSON 布林值 `archived`。用 `true` 封存、`false` 恢復，兩者都需 `--apply`。 |
 | `opening-preview`、`reconcile-preview`、`opening-batch-preview`、`account-impact` | 期初用 `id`、`opening_date`、`as_of`、`amount`。對帳改用 `resolution`、`note` 取代 `opening_date`。批次用 `as_of` 及 `rows`。 |
 | `bulk-preview`、`bulk-confirm` | `action`、`value`、`ids`。確認增加 `expected_preview` 和 `idempotency_key`。 |
 | `cleanup-request` | `kind`、來源帳戶 `id`、`target`。整戶刪除且沒有目標時用 `null`。需要補期初的合併帶 `missing_amount`。 |

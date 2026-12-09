@@ -89,12 +89,12 @@ export function calendar(rows: readonly Transaction[], selected: string | null, 
 const nameOf = (t: Transaction) => t.transfer ? `${t.type==='credit_card_payment'?'繳卡費':'轉帳'} · ${t.transfer.leg==='out'?'轉至':'來自'}${t.transfer.counterpart.account_name}` : t.card_refund_of ? '信用卡退款 · '+(t.merchant||'#'+t.card_refund_of) : t.merchant || t.category?.sub?.name || t.category?.main?.name || "現金支出";
 const categoryOf = (t: Transaction) => [t.category?.main.name, t.category?.sub?.name].filter(Boolean).join(" › ");
 const outflow = (t: Transaction) => (t.direction === 'in' ? '+' : MINUS) + esc(fmt(t.amount.amount, t.amount.currency));
-export function cashRow(t: Transaction) {
+export function cashRow(t: Transaction, showDate=false) {
   const main = t.category?.main;
   const key = main?.category_key ?? "", icon = main?.icon;
   return `<div class="tx"><button type="button" class="tx-b" data-a="ios-detail" data-id="${t.id}" data-confirmed-id="${t.id}">
     <span class="cat-ic" style="--cc:${catColor(key, icon)}">${ic(esc(catIconName(key, icon)))}</span>
-    <span class="tx-m"><span class="tx-t"><span>${esc(nameOf(t))}</span></span><span class="tx-s"><span>${esc(categoryOf(t))}</span><span class="num">${esc(splitDT(t.occurred_at).time)}</span><span class="src">${esc(SOURCE_TEXT[t.source] ?? "其他")}</span></span></span>
+    <span class="tx-m"><span class="tx-t"><span>${esc(nameOf(t))}</span></span><span class="tx-s"><span>${esc(categoryOf(t))}</span><span class="num">${showDate?esc(t.date)+' · ':''}${esc(splitDT(t.occurred_at).time)}</span><span class="src">${esc(SOURCE_TEXT[t.source] ?? "其他")}</span></span></span>
     <span class="tx-r"><span class="amt ${t.direction === 'in' ? 'in' : 'out'}">${outflow(t)}</span><span class="pill">${esc(t.account.name)}</span></span>${ic("chev-r", "s ios-row-arrow")}
   </button></div>`;
 }
@@ -109,7 +109,7 @@ export function cashGroups(rows: readonly Transaction[], label = '近期紀錄',
       else groups.push([row.date, [row]]);
     }
   }
-  return (preserveOrder ? groups : groupDates(rows)).map(([day, tx]) => `<section class="ios-day-group"><h3 class="gh"><time datetime="${esc(day)}">${esc(day)} · 週${wd(day)}</time><span>${tx.length} 筆${esc(label)}</span></h3>${tx.map(cashRow).join("")}</section>`).join("");
+  return (preserveOrder ? groups : groupDates(rows)).map(([day, tx]) => `<section class="ios-day-group"><h3 class="gh"><time datetime="${esc(day)}">${esc(day)} · 週${wd(day)}</time><span>${tx.length} 筆${esc(label)}</span></h3>${tx.map(row=>cashRow(row)).join("")}</section>`).join("");
 }
 export function cashDetail(t: Transaction, mutable = false) {
   const date = splitDT(t.occurred_at);

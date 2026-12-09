@@ -6,7 +6,7 @@ import re
 
 from finance_core import accounts_write as a, write as w
 from finance_core.errors import WriteError
-from finance_core.metadata_write import KEY, name
+from finance_core.metadata_write import KEY, name, revision
 from ledger_api.money import exact_minor, format_minor
 from ledger_api.timeutil import TAIPEI
 from .web_transaction import choices
@@ -27,12 +27,11 @@ def balance_for(c,row,now):
     return a.balance(row,events,now) if len(events)<=LIMIT else None
 
 
-def listing(c,*,now=None,foreign_only=False):
+def listing(c,*,now=None,foreign_only=False,include_archived=False):
     now=now or datetime.now(TAIPEI)
-    accounts,_=choices(c,foreign=True)
+    accounts,_=choices(c,foreign=True,readable=include_archived)
     rows=[]
-    for row in a.rows(c,"""SELECT a.account_key,a.display_name,a.currency,a.opening_date,a.opening_balance_minor,
-                                   x.minor_exponent
+    for row in a.rows(c,"""SELECT a.*,x.minor_exponent
                             FROM accounts a JOIN currencies x ON x.code=a.currency ORDER BY a.sort_order,a.account_key"""):
         key=row['account_key']
         if key not in accounts or foreign_only and row['currency']=='TWD':
@@ -40,8 +39,12 @@ def listing(c,*,now=None,foreign_only=False):
         exponent=row['minor_exponent']
         try:balance=balance_for(c,row,now)
         except WriteError:balance=None
-        rows.append({'id':key,'name':row['display_name'],'currency':row['currency'],'decimals':exponent,
-                     'balance':format_minor(balance,exponent) if balance is not None else None})
+        item={'id':key,'name':row['display_name'],'currency':row['currency'],'decimals':exponent,
+              'balance':format_minor(balance,exponent) if balance is not None else None}
+        if include_archived:
+            item.update(archived=not bool(row['is_active']),
+                        revision=revision({field:value for field,value in row.items() if field!='minor_exponent'}))
+        rows.append(item)
     return {'accounts':rows,'currencies':[{'code':code,'decimals':exponent} for code,exponent in c.execute(
         "SELECT code,minor_exponent FROM currencies WHERE code<>'TWD' ORDER BY code")]}
 

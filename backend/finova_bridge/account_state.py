@@ -36,7 +36,7 @@ def snapshot(c):
     data = a.snapshot(c)
     hidden = deleted_keys(c)
     data['accounts'] = [row for row in data['accounts'] if row['id'] not in hidden]
-    data['foreign_accounts'] = listing(c,foreign_only=True)['accounts']
+    data['foreign_accounts'] = listing(c,foreign_only=True,include_archived=True)['accounts']
     return data
 
 

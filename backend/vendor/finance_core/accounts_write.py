@@ -28,14 +28,19 @@ def rows(c,sql,args=()):
     cur=c.execute(sql,args);cols=[d[0] for d in cur.description]
     return [dict(zip(cols,row)) for row in cur]
 
-def account(c,key):
-    currency=c.execute("SELECT minor_exponent FROM currencies WHERE code='TWD'").fetchone()
-    if not currency or currency[0]!=2:w._invalid('currency','台幣精度設定需要確認，暫不開放本版帳戶操作')
+def account(c,key,*,allow_foreign=False):
     found=rows(c,'SELECT * FROM accounts WHERE account_key=?',(key,))
     if not found: raise WriteError('NOT_FOUND','找不到這個帳戶')
     a=found[0]
-    if a['currency']!='TWD' or a['bucket']!='living' or a['account_group'] not in GROUPS or bool(a['is_debt'])!=(a['account_group']=='credit_card'):
-        w._invalid('account_key','本版只開放生活台幣現金、銀行、儲值及信用卡帳戶')
+    twd=a['currency']=='TWD'
+    card=a['account_group']=='credit_card'
+    if twd or not allow_foreign:
+        currency=c.execute("SELECT minor_exponent FROM currencies WHERE code='TWD'").fetchone()
+        if not currency or currency[0]!=2:w._invalid('currency','台幣精度設定需要確認，暫不開放本版帳戶操作')
+    if a['bucket']!='living' or a['account_group'] not in GROUPS or bool(a['is_debt'])!=card:
+        w._invalid('account_key','此帳戶類型不支援這項操作')
+    if not twd and (not allow_foreign or card):
+        w._invalid('account_key','此帳戶幣別不支援這項操作')
     return a
 
 def money(value):
@@ -141,7 +146,7 @@ def preview(c,kind,body,*,now=None):
             'as_of':body['as_of'],'notice':NOTICE}
 
 def mutate(c,action,body,*,now,origin,check_enabled):
-    if type(body) is not dict or action not in ('create','update','opening','reconcile'):w._invalid('request','不支援的帳戶操作')
+    if type(body) is not dict or action not in ('create','update','archive','opening','reconcile'):w._invalid('request','不支援的帳戶操作')
     data=dict(body);key=data.pop('idempotency_key',None)
     if not isinstance(key,str) or not KEY.fullmatch(key):w._invalid('idempotency_key','請求識別碼錯誤')
     request={'action':action,'body':data};auditkey='accounts:'+key
@@ -178,13 +183,24 @@ def mutate(c,action,body,*,now,origin,check_enabled):
             if action=='create':
                 c.execute("INSERT INTO accounts(account_key,display_name,account_type,account_group,currency,is_debt,bucket,created_at,updated_at,statement_day,due_day,credit_limit_minor) VALUES(?,?,?,?,'TWD',?,'living',?,?,?,?,?)",(item_id,label,'credit_card' if group=='credit_card' else 'cash' if group=='cash' else 'other',group,int(group=='credit_card'),stamp,stamp,data['statement_day'],data['due_day'],limit))
             else:c.execute('UPDATE accounts SET display_name=?,is_active=?,statement_day=?,due_day=?,credit_limit_minor=?,updated_at=? WHERE account_key=?',(label,int(not data['archived']),data['statement_day'],data['due_day'],limit,stamp,item_id))
+        elif action=='archive':
+            if (set(data)!={'id','expected_revision','archived'} or type(data['id']) is not str
+                    or type(data['archived']) is not bool):
+                w._invalid('request','請提供帳戶、版本及封存狀態')
+            before=account(c,data['id'],allow_foreign=True)
+            if data['expected_revision']!=revision(before):
+                raise WriteError('VERSION_CONFLICT','帳戶已變更，請重新讀取；本次未覆寫')
+            # Separate successive archive/restore revisions within the same second.
+            updated_at=now.astimezone(TAIPEI).isoformat(timespec='microseconds')
+            c.execute('UPDATE accounts SET is_active=?,updated_at=? WHERE account_key=?',
+                      (int(not data['archived']),updated_at,data['id']))
         else:
             proof=data.get('expected_preview');inputs={k:v for k,v in data.items() if k!='expected_preview'}
             details=preview(c,action,inputs,now=now)
             if proof!=details['proof']:raise WriteError('VERSION_CONFLICT','預覽後帳戶或交易已變更，請重新預覽；本次未寫入')
             before=account(c,data['id'])
             if action=='opening':c.execute('UPDATE accounts SET opening_date=?,opening_balance_minor=?,updated_at=? WHERE account_key=?',(data['opening_date'],money(data['amount']),stamp,data['id']))
-        raw=w._insert_raw_event(c,key=auditkey,source=org.source,event_type='finance_account',stamp=stamp,payload={'request':request,'before':before,'after':account(c,data['id']),'preview':details,'actor':org.actor,'client':org.client,'request_id':org.request_id})
+        raw=w._insert_raw_event(c,key=auditkey,source=org.source,event_type='finance_account',stamp=stamp,payload={'request':request,'before':before,'after':account(c,data['id'],allow_foreign=action=='archive'),'preview':details,'actor':org.actor,'client':org.client,'request_id':org.request_id})
         if action=='reconcile':
             diff=money(details['diff'])
             if data['resolution']=='adjusted':

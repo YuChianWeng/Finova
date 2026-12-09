@@ -1,8 +1,9 @@
 /* Private owner portal: one origin, original ledger and durable create queue. */
 import "./styles.css";
 import "./ios-pwa.css";
+import "./finance-portal.css";
 import type { Catalog, CreateTransactionRequest, CreateTransferRequest, Transaction } from "./types/ledger";
-import type { HistoryPage, HistoryQuery, SearchFacets, PortalCapabilities } from './types/portal';
+import type { HistoryPage, HistoryQuery, SearchFacets, PortalCapabilities, PortfolioValue } from './types/portal';
 import { $, $$, esc, ic, store } from "./lib/dom";
 import { fmt, setCurrencies,calc,curInfo } from "./lib/money";
 import { app, catLabel } from "./state";
@@ -21,18 +22,36 @@ import {BulkEditor} from './ui/bulk-edit';
 import { addDays, monthOf, monthStart, today, weekStart } from "./lib/dates";
 import { emptyState } from "./ui/components";
 import {accountList,accountsPage,accountManagement,balanceForm,type AccountsData,type AccountDraft,type BalancePreview} from './ui/account-pages';
+import {PortalCommand} from './ui/portal-command';
+import {portfolioValueRow,portfolioValueContent} from './ui/portfolio-value';
+import {mountReportTrend,type TrendSelection} from './ui/report-trend';
 let accountsData:AccountsData|null=null,accountDraft:AccountDraft|null=null,balanceDraft:AccountDraft|null=null,balancePreview:BalancePreview|null=null;
 let accountBusy=false,accountUncertain=false,accountMessage='',accountTurn=0;
 let accountRequest:{path:string;body:Record<string,unknown>}|null=null,previewInputs:Record<string,unknown>|null=null;
 const archivedAccountsPreference='finova-hide-archived-accounts';
 let hideArchivedAccounts=store.get(archivedAccountsPreference)==='1';
 const accountRoutes=['accounts','settings-accounts','opening','reconcile','account-tools','account-cleanup'];
+let portfolioValue: PortfolioValue|null = null;
+const portfolioCommand = new PortalCommand(
+  () => canSend() && current().name === 'accounts' && !detail && !historyOpen && !!capabilities?.features.portfolio_value,
+  () => {
+    const card = $('#portfolio-value');
+    if (!card || !portfolioCommand.canSend()) return;
+    const content = portfolioValueContent(portfolioValue, app.online, !!portfolioCommand.status);
+    if (card.innerHTML !== content) card.innerHTML = content;
+  },
+);
+const loadPortfolioValue = () => portfolioCommand.read(api.portalPortfolioValue, value => { portfolioValue = value; });
+function resetPortfolioValue() {
+  portfolioCommand.reset();
+  portfolioValue = null;
+}
 import {AccountTools} from './ui/account-tools';
 import {AccountCleanup} from './ui/account-cleanup';
 import {OrganizationPanel} from './ui/organization';
 import {CardPanel} from './ui/card-panel';
 import {FxPanel} from './ui/fx-panel';
-import {PlanningPanel,type PlanAction} from './ui/planning-panel';
+import {PlanningPanel,type BudgetData,type Reminders,type PlanAction} from './ui/planning-panel';
 import {RecordExtrasPanel} from './ui/record-extras';
 import {ObligationsPanel} from './ui/obligations';
 const recordExtras=new RecordExtrasPanel(()=>canSend()&&!!detail?.item,()=>paint());
@@ -61,6 +80,11 @@ import {homePage,reportPage,settingsPage,trashPage,editForm,changeList,
 let pageReport:PortalReport|null=null, settingsInfo:PortalSettings|null=null, trashItems:TrashItem[]|null=null;
 let portalBusy=false,portalMessage='',portalTurn=0,portalLoaded='';
 let reportFrom=monthStart(monthOf(today())),reportTo=today(),reportCurrency='TWD',excludeProjectSpend=false;
+let appliedReport={from:reportFrom,to:reportTo,currency:reportCurrency,excludeProjects:excludeProjectSpend};
+let homeBudget:BudgetData|undefined,homeReminders:Reminders|undefined;
+let openPlanningAlerts=false;
+let stopTrend:(()=>void)|undefined;
+const trendSelection:TrendSelection={mode:'flows',index:null};
 let editing=false,deleteConfirm=false,mutationBusy=false,mutationMessage='',changes:Change[]|null=null;
 let editDraft:Record<string,string>={};
 let changesFailed=false;
@@ -132,7 +156,11 @@ const privateCatalog = (c: Catalog): Catalog => ({ ...c,
 
 function lockView() {
   generation++;
-  reportCurrency='TWD';excludeProjectSpend=false;recordExtras.reset();obligations.reset();
+  resetPortfolioValue();
+  reportFrom=monthStart(monthOf(today()));reportTo=today();reportCurrency='TWD';excludeProjectSpend=false;saveReportFilters();
+  trendSelection.mode='flows';
+  homeBudget=undefined;homeReminders=undefined;openPlanningAlerts=current().query.get('tab')==='alerts';
+  recordExtras.reset();obligations.reset();
   templatesData=null;templateDraft=null;templateReturn=null;templateBusy=false;templateUncertain=false;templateMessage='';templateRequest=null;templateTurn++;
   accountTools.reset();accountCleanup.reset();organizationPanel.reset();cardPanel.reset();fxPanel.reset();planningPanel.reset();bulkEditor.reset();bulkRestore.reset();accountsData=null;accountDraft=null;balanceDraft=null;balancePreview=null;accountBusy=false;accountUncertain=false;accountRequest=null;previewInputs=null;accountMessage='';accountTurn++;
   metadata=null;metadataDraft=null;metadataBusy=false;metadataUncertain=false;metadataRequest=null;
@@ -195,12 +223,12 @@ function paintBanners(owner: boolean, entry: boolean) {
   const waiting = !!pending?.some(x => !x.error);
   const message = syncPaused ? "目前停止寫入，草稿仍留在此裝置。" : syncNote || (needsReview ? "有待同步的紀錄需要核對。" : waiting ? "有尚未確認入帳的本機紀錄。" : "");
   const status = owner && !entry && !detail && message
-    ? `<div class="ios-banner ios-sync-banner"><span role="status">${esc(message)}</span><button type="button" class="link" data-a="ios-to-queue">查看同步狀態</button></div>` : "";
-  const companion = owner && !entry && activeTab() === 'home' && stocksLink ? `<div class="portal-actions">${stocksLink}</div>` : '';
+    ? `<div class="ios-banner ios-sync-banner"><span role="status">${esc(message)}</span>${hasQueueWork()?'<button type="button" class="link" data-a="ios-to-queue">查看同步狀態</button>':''}</div>` : "";
   const stage = integrationStage ? '<p class="ios-banner">整合測試站 · 僅使用合成帳本</p>' : '';
-  paintChrome("#banners", stage + offline + status + companion);
+  paintChrome("#banners", stage + offline + status);
 }
 function paint() {
+  stopTrend?.();stopTrend=undefined;
   const focusedHeadingId=['ios-pending','ios-page-title','ios-confirmed'].includes(document.activeElement?.id??'')?document.activeElement!.id:null;
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>("[data-a]") : null;
   const owner = live();
@@ -250,7 +278,9 @@ function paint() {
     if(screen==='card-statements'&&capabilities?.features.card_statements){$("#view")!.innerHTML=cardPanel.render(app.online);return;}
     if(screen==='obligations'&&capabilities?.features.obligations){$('#view')!.innerHTML=obligations.render(app.online);return;}
     if(screen==='exchange'&&capabilities?.features.fx_transfer){$("#view")!.innerHTML=fxPanel.render(app.online,app.catalog);return;}
-    $("#view")!.innerHTML = historyOpen ? paintHistory() : current().name==='templates'&&capabilities?.features.templates_write ? templatePage(templatesData,app.catalog,templateDraft,templateMessage,templateBusy,templateUncertain,app.online)+(templateReturn?'<button class="btn" data-a="template-return">返回原記帳表單</button>':'') : capabilities?.features.accounts_write&&accountRoutes.includes(current().name) ? paintAccountRoute() : ['categories','tags'].includes(current().name) ? metadataPage(current().name as 'categories'|'tags',metadata,metadataDraft,portalMessage,metadataBusy,metadataUncertain,app.online,!!capabilities?.features.category_structure) : current().name==='trash'&&expanded() ? trashPage(trashItems,portalMessage,mutationBusy||bulkRestore.confirming||!app.online)+(capabilities?.features.bulk_financial?bulkRestore.render(trashItems??[],null,portalBusy||mutationBusy||!app.online):'') : tab==='home' ? homePage(pageReport,portalMessage||'正在讀取本月收支…')+paintQueue() : tab==='reports' ? reportPage(pageReport,reportFrom,reportTo,portalMessage,portalBusy,capabilities?.features.report_currency?{currency:reportCurrency,excludeProjects:excludeProjectSpend,currencies:app.catalog?.currencies.map(c=>c.code)??['TWD']}:undefined) : tab==='settings' ? settingsPage(settingsInfo,app.catalog,store.get('fin-theme')||'system',portalMessage)+(current().name==='settings'&&capabilities?.features.organization?organizationPanel.render(app.online):'')+(screen==='settings'&&capabilities?.features.planning?'<section class="card"><a class="btn" href="/finance/planning">預算、專案與目標</a></section>':'')+(screen==='settings'&&capabilities?.features.card_statements?'<section class="card portal-actions"><a class="btn" href="/finance/settings/card-statements">信用卡帳單與對帳</a><a class="btn" href="/finance/settings/exchange">跨幣別轉帳</a></section>':'')+(screen==='settings'&&capabilities?.features.obligations?'<section class="card"><a class="btn" href="/finance/settings/receivables">應收應付</a></section>':'')+paintQueue() : tab === "accounts" ? paintAccounts() : paintDaily();
+    $("#view")!.innerHTML = historyOpen ? paintHistory() : current().name==='templates'&&capabilities?.features.templates_write ? templatePage(templatesData,app.catalog,templateDraft,templateMessage,templateBusy,templateUncertain,app.online)+(templateReturn?'<button class="btn" data-a="template-return">返回原記帳表單</button>':'') : capabilities?.features.accounts_write&&accountRoutes.includes(current().name) ? paintAccountRoute() : ['categories','tags'].includes(current().name) ? metadataPage(current().name as 'categories'|'tags',metadata,metadataDraft,portalMessage,metadataBusy,metadataUncertain,app.online,!!capabilities?.features.category_structure) : current().name==='trash'&&expanded() ? trashPage(trashItems,portalMessage,mutationBusy||bulkRestore.confirming||!app.online)+(capabilities?.features.bulk_financial?bulkRestore.render(trashItems??[],null,portalBusy||mutationBusy||!app.online):'') : tab==='home' ? paintHome() : tab==='reports' ? reportPage(pageReport,reportFrom,reportTo,portalMessage,portalBusy,capabilities?.features.report_currency?{currency:reportCurrency,excludeProjects:excludeProjectSpend,currencies:app.catalog?.currencies.map(c=>c.code)??['TWD']}:undefined) : tab==='settings' ? paintSettings(screen) : tab === "accounts" ? paintAccounts() : paintDaily();
+    const trend=$<HTMLElement>('#report-trend');
+    if(trend&&pageReport)stopTrend=mountReportTrend(trend,pageReport,trendSelection);
   }
   if (focused && !focused.isConnected) {
     const match = $$<HTMLElement>("[data-a]").find(el => el.dataset.a === focused.dataset.a &&
@@ -272,7 +302,8 @@ function paintDaily() {
 function paintHistory() {
   const advanced=!!capabilities?.features.advanced_search;
   const accounts = advanced&&historyFacets ? historyFacets.accounts.map(a=>({account_key:a.key,name:a.name})) : app.catalog?.accounts ?? [];
-  const archived=accountsData?.accounts.find(a=>a.id===historyQuery.account&&a.archived&&!accounts.some(x=>x.account_key===a.id));
+  const archived=[...(accountsData?.accounts??[]),...(accountsData?.foreign_accounts??[])]
+    .find(a=>a.id===historyQuery.account&&a.archived&&!accounts.some(x=>x.account_key===a.id));
   const filters = `<form id="ios-history-search" class="ios-history-filters">
     <label>開始日期<input class="in" type="date" name="from" aria-label="開始日期" value="${esc(historyQuery.from)}" max="${today()}" required></label>
     <label>結束日期<input class="in" type="date" name="to" aria-label="結束日期" value="${esc(historyQuery.to)}" max="${today()}" required></label>
@@ -345,6 +376,57 @@ function paintRecent(visibleRows: Transaction[] | null, account?: string, key?: 
   const filter = !account && selectedDay ? `<p class="ios-filter" role="status">${ic("cal", "s")} 最近紀錄中的 ${esc(selectedDay)}</p>` : "";
   return `<section class="card ios-recent" aria-label="已入帳"><div class="ch"><h2 class="h2" id="ios-confirmed">${ic("list")} ${heading}</h2></div>
     <p class="xs mu ios-scope">${multi() ? '僅顯示最近最多 25 筆本版支援的收支與轉帳，非完整帳本。' : recentScope}${key ? " 此處從中篩選該帳戶。" : ""}</p>${filter}${ack}${data}${capabilities?.features.cash_expense_history ? `<button class="btn wide" data-a="ios-history-open" ${key?'data-key="'+esc(key)+'"':''}>查詢較早紀錄</button>` : ''}</section>`;
+}
+
+function hasQueueWork(){
+  return !!(queueError||syncPaused||flushing||pending?.length);
+}
+
+function readReportFilters(form:HTMLFormElement){
+  const data=new FormData(form);
+  reportFrom=String(data.get('from')??reportFrom);
+  reportTo=String(data.get('to')??reportTo);
+  reportCurrency=String(data.get('currency')??reportCurrency);
+  if(form.elements.namedItem('exclude_projects') instanceof HTMLInputElement)excludeProjectSpend=data.has('exclude_projects');
+}
+
+function saveReportFilters(){
+  appliedReport={from:reportFrom,to:reportTo,currency:reportCurrency,excludeProjects:excludeProjectSpend};
+  trendSelection.index=null;
+}
+
+function paintHome(){
+  const seen=new Set<string>();
+  const recentRows=rows??[];
+  const groupedFees=new Set(recentRows.map(row=>row.transfer?.fee_id));
+  const latest=recentRows.filter(row=>{
+    if(groupedFees.has(row.id))return false;
+    if(!row.transfer)return true;
+    const key=row.transfer.group_id;
+    if(seen.has(key))return false;
+    seen.add(key);
+    return true;
+  }).slice(0,5);
+  const content=!app.online?missingOffline():readError?readFailure('暫時無法讀取最近紀錄')
+    :!rows?loading('正在載入最近紀錄…'):latest.length?latest.map(row=>cashRow(row,true)).join(''):'<p class="mu">尚無已入帳紀錄。</p>';
+  const recent=`<section class="card home-recent"><div class="finance-card-head"><h2 class="h2">最近 5 筆</h2>
+    <a class="btn sm" href="/finance/transactions">全部紀錄</a></div>${content}</section>`;
+  return homePage(pageReport,portalMessage||'正在讀取本月收支…',{
+    recent,stocksLink,canRecord:formReady()&&!saving,budget:homeBudget,reminders:homeReminders,
+  })+(hasQueueWork()?paintQueue():'');
+}
+
+function paintSettings(screen:string){
+  const main=settingsPage(settingsInfo,app.catalog,store.get('fin-theme')||'system',portalMessage);
+  const isSettings=screen==='settings';
+  const links=[
+    capabilities?.features.planning?'<a class="btn" href="/finance/planning">預算、專案與目標</a>':'',
+    capabilities?.features.card_statements?'<a class="btn" href="/finance/settings/card-statements">信用卡帳單與對帳</a><a class="btn" href="/finance/settings/exchange">跨幣別轉帳</a>':'',
+    capabilities?.features.obligations?'<a class="btn" href="/finance/settings/receivables">應收應付</a>':'',
+  ].join('');
+  const organization=isSettings&&capabilities?.features.organization?organizationPanel.render(app.online):'';
+  return `<div class="finance-stack">${main}${isSettings&&links?`<section class="card"><h2 class="h2">帳務工具</h2><div class="finance-controls">${links}</div></section>`:''}
+    ${organization}${paintQueue()}</div>`;
 }
 
 function paintQueue() {
@@ -517,22 +599,34 @@ function refresh(check = true): Promise<void> | undefined {
 async function loadPortal(force=false) {
   if(!canSend()||!expanded()||detail||current().name==='new')return;
   const route=current().name;
-  if(route==='planning'&&capabilities?.features.planning&&!historyOpen)return planningPanel.load();
+  if(route==='planning'&&capabilities?.features.planning&&!historyOpen){
+    const alerts=openPlanningAlerts;
+    openPlanningAlerts=false;
+    return planningPanel.load(alerts);
+  }
   if(route==='card-statements'&&capabilities?.features.card_statements)return cardPanel.load();
   if(route==='exchange'&&capabilities?.features.fx_transfer)return fxPanel.load();
   if(route==='obligations'&&capabilities?.features.obligations)return obligations.load();
   if(route==='templates'&&capabilities?.features.templates_write)return loadTemplates();
   if(capabilities?.features.accounts_write&&accountRoutes.includes(route))return loadAccounts();
   if(!['overview','reports','settings','trash','more','categories','tags'].includes(route))return;
-  const from=route==='overview'?monthStart(monthOf(today())):reportFrom;
-  const to=route==='overview'?today():reportTo;
+  const from=route==='overview'?monthStart(monthOf(today())):appliedReport.from;
+  const to=route==='overview'?today():appliedReport.to;
   const showFilters=route==='reports'&&capabilities?.features.report_currency;
-  const reportOptions=showFilters?{currency:reportCurrency,...(excludeProjectSpend?{exclude_projects:'true' as const}:{})}:undefined;
+  const reportOptions=showFilters?{currency:appliedReport.currency,...(appliedReport.excludeProjects?{exclude_projects:'true' as const}:{})}:undefined;
   const key=route+':'+from+':'+to+':'+JSON.stringify(reportOptions);
   if(!force&&portalLoaded===key)return;
   const turn=++portalTurn,owner=generation;
   portalLoaded=key;portalBusy=true;portalMessage='';pageReport=null;
   if(route==='trash'){bulkRestore.leave();trashItems=null;}
+  if(route==='overview'&&capabilities?.features.planning){
+    void Promise.allSettled([api.portalBudget(monthOf(to),'TWD'),api.portalReminders()]).then(([budget,reminders])=>{
+      if(turn!==portalTurn||owner!==generation||!canSend())return;
+      homeBudget=budget.status==='fulfilled'?budget.value:undefined;
+      homeReminders=reminders.status==='fulfilled'?reminders.value:undefined;
+      paint();
+    });
+  }
   paint();
   try {
     if(route==='overview'||route==='reports'){
@@ -590,7 +684,9 @@ function paintAccountRoute(){
   const route=current().name;
   if(route==='accounts'){
     const {selected}=accountList(accountsData,accountKey,hideArchivedAccounts);
-    return accountsPage(accountsData,accountKey,accountMessage,app.online,hideArchivedAccounts)+(selected?paintRecent(rows?accountRows(rows,selected.id):null,selected.name,selected.id):'')+paintQueue();
+    const valuation = capabilities?.features.portfolio_value ? portfolioValueRow(portfolioValue, app.online, !!portfolioCommand.status) : '';
+    const recent=selected?paintRecent(rows?accountRows(rows,selected.id):null,selected.name,selected.id):'';
+    return accountsPage(accountsData,accountKey,accountMessage,app.online,hideArchivedAccounts,valuation,recent)+(hasQueueWork()?paintQueue():'');
   }
   if(route==='account-cleanup')return accountCleanup.render(accountsData,app.online);
   if(route==='account-tools')return accountTools.render(accountsData,app.online);
@@ -605,6 +701,7 @@ function initBalanceDraft(){
 }
 async function loadAccounts(){
   if(!canSend())return;
+  void loadPortfolioValue();
   const owner=generation,turn=++accountTurn;
   try{
     const data=await api.portalAccounts();
@@ -620,7 +717,10 @@ async function sendAccount(){
     await api.portalAccountWrite(request.path,request.body);
     if(owner!==generation||!live())return;
     accountUncertain=false;accountRequest=null;accountDraft=null;balanceDraft=null;balancePreview=null;previewInputs=null;
-    await readLedger();await loadAccounts();accountMessage='已儲存。帳戶選單及餘額已更新。';
+    await readLedger();await loadAccounts();
+    if(owner===generation)accountMessage=request.path==='accounts/archive'
+      ? request.body.archived?'已封存帳戶。':'已恢復帳戶。'
+      : '已儲存。帳戶選單及餘額已更新。';
   }catch(error){
     if(owner!==generation||!live())return;
     accountUncertain=!(error instanceof LedgerError&&error.status>=400&&error.status<500);
@@ -745,7 +845,14 @@ actions({
   "account-cleanup-restore"(el){return accountCleanup.preview(el.dataset.key);},
   "account-tools-confirm"(){return accountTools.confirm();},
   "account-tools-retry"(){return accountTools.send();},
-  "account-select"(el){accountKey=el.dataset.key??null;paint();},
+  "account-select"(el){
+    accountKey=el.dataset.key??null;paint();
+    if(matchMedia('(max-width:760px)').matches){
+      const title=$<HTMLElement>('#account-detail-title');
+      title?.focus({preventScroll:true});
+      title?.scrollIntoView({block:'start'});
+    }
+  },
   "account-toggle-archived"(){
     hideArchivedAccounts=!hideArchivedAccounts;
     store.set(archivedAccountsPreference,hideArchivedAccounts?'1':'0');
@@ -757,6 +864,15 @@ actions({
   "account-refresh"(){if(current().name==='account-cleanup')accountCleanup.leave();if(current().name==='account-tools')accountTools.leave();accountMessage='';return loadAccounts();},
   "account-new"(){if(accountBusy||accountUncertain)return;accountDraft={id:'webacc:'+crypto.randomUUID(),name:'',group:'bank',statement_day:'',due_day:'',credit_limit:'',archived:'false'};paint();},
   "account-edit"(el){if(accountBusy||accountUncertain)return;const a=accountsData?.accounts.find(x=>x.id===el.dataset.key);if(!a)return;accountDraft={id:a.id,name:a.name,group:a.group,revision:a.revision,archived:String(a.archived),statement_day:String(a.statement_day??''),due_day:String(a.due_day??''),credit_limit:a.credit_limit??''};paint();},
+  "account-archive-foreign"(el){
+    if(!canSend()||accountBusy||accountUncertain||current().name!=='settings-accounts')return;
+    const account=accountsData?.foreign_accounts?.find(row=>row.id===el.dataset.key);
+    if(!account?.revision)return;
+    accountRequest={path:'accounts/archive',body:{
+      id:account.id,expected_revision:account.revision,archived:!account.archived,idempotency_key:newIdempotencyKey(),
+    }};
+    return sendAccount();
+  },
   "account-cancel"(){if(!accountBusy&&!accountUncertain){accountDraft=null;paint();}},
   "account-retry"(){return sendAccount();},
   "account-confirm"(){if(accountBusy||accountUncertain||!balancePreview||!previewInputs)return;accountRequest={path:(current().name==='opening'?'opening':'reconcile')+'/confirm',body:{...previewInputs,expected_preview:balancePreview.proof,idempotency_key:newIdempotencyKey()}};return sendAccount();},
@@ -830,6 +946,7 @@ actions({
     if(portalBusy)return;
     reportTo=today();const key=el.dataset.key;
     reportFrom=key==='today'?reportTo:key==='week'?weekStart(reportTo):key==='year'?reportTo.slice(0,4)+'-01-01':monthStart(monthOf(reportTo));
+    saveReportFilters();
     return loadPortal(true);
   },
   "portal-theme"(el){
@@ -857,7 +974,9 @@ actions({
   },
   "report-drilldown"(el) {
     if(!canSend()||!capabilities?.features.advanced_search||!pageReport)return;
-    historyOpen=true;historyQuery={from:pageReport.from,to:pageReport.to,limit:25,mode:'report',currency:el.dataset.currency||'TWD',
+    const from=el.dataset.from??pageReport.from,to=el.dataset.to??pageReport.to;
+    if(from<pageReport.from||to>pageReport.to||from>to)return;
+    historyOpen=true;historyQuery={from,to,limit:25,mode:'report',currency:el.dataset.currency||'TWD',
       ...(pageReport.exclude_projects?{exclude_projects:'true'}:{}),
       ...(el.dataset.category?{category:el.dataset.category}:{}),...(el.dataset.merchant?{merchant:el.dataset.merchant}:{}),...(el.dataset.type?{type:el.dataset.type}:{})};
     window.scrollTo(0,0);void readHistory();
@@ -968,6 +1087,8 @@ document.body.classList.add("ios-private");
 $("#railnav")!.setAttribute("aria-label", "主導覽");
 startEvents();
 startRouter(() => {
+  openPlanningAlerts=current().name==='planning'&&current().query.get('tab')==='alerts';
+  if (current().name !== 'accounts') resetPortfolioValue();
   recordExtras.reset();if(current().name!=='obligations')obligations.reset();
   templateTurn++;if(!templateRequest&&!templateUncertain)templateBusy=false;
   if(!templateBusy&&!templateUncertain&&current().name!=='templates')templateDraft=null;
@@ -1022,10 +1143,7 @@ function keepEditDraft(e:Event){
     metadataDraft[target.name]=target.type==='checkbox'?String(target.checked):target.value;
     if(target.name==='kind'){metadataDraft.parent_key='';paint();}
   }
-  if(target.form?.id==='portal-report-search'){
-    if(target.name==='from')reportFrom=target.value;
-    if(target.name==='to')reportTo=target.value;
-  }
+  if(target.form?.id==='portal-report-search')readReportFilters(target.form);
 }
 document.addEventListener('input',keepEditDraft);
 document.addEventListener('change',keepEditDraft);
@@ -1070,8 +1188,7 @@ document.addEventListener("submit", async (e) => {
   }
   if(form.id==='portal-report-search'){
     e.preventDefault();if(!canSend()||portalBusy)return;
-    const data=new FormData(form);reportFrom=String(data.get('from'));reportTo=String(data.get('to'));
-    reportCurrency=String(data.get('currency')??'TWD');excludeProjectSpend=data.has('exclude_projects');
+    readReportFilters(form);saveReportFilters();
     await loadPortal(true);return;
   }
   if(form.id==='portal-edit'){
@@ -1111,6 +1228,8 @@ document.addEventListener("submit", async (e) => {
 });
 window.addEventListener("offline", () => {
   app.online = false;privateEntryNetwork(); readTurn++; rows = null; lastConfirmed = null;
+  resetPortfolioValue();
+  homeBudget=undefined;homeReminders=undefined;
   accountTools.offline();accountCleanup.offline();organizationPanel.leave();bulkEditor.leave();bulkRestore.leave();accountsData=null;accountTurn++;balancePreview=null;previewInputs=null;accountMessage='目前離線，連線後才能讀取帳戶或確認操作。';
   pageReport=null;settingsInfo=null;trashItems=null;changes=null;portalTurn++;portalBusy=false;portalLoaded="";portalMessage="目前離線，連線後才能讀取帳本及操作修改。";
   historyRows = []; historyPage = null; historyBusy = false; historyTurn++;
@@ -1118,6 +1237,9 @@ window.addEventListener("offline", () => {
   paint();
 });
 window.addEventListener("online", () => { app.online = true;privateEntryNetwork(); void refresh(); });
+window.setInterval(() => {
+  if (document.visibilityState === 'visible' && $('#portfolio-value')) void loadPortfolioValue();
+}, 15_000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   app.online = navigator.onLine;

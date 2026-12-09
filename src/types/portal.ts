@@ -6,6 +6,14 @@ export type PortalCapabilities = {
   history: { endpoint: string; max_days: number; max_limit: number; default_limit: number; scope: string };
   write_scope: { types: string[]; account_groups: string[]; currencies: string[]; account_currency?: boolean };
 };
+export type PortfolioValue = {
+  state: 'live'|'delayed'|'recent'|'close'|'stale'|'partial'|'unpriced'|'empty'|'unavailable';
+  amount: string|null;
+  currency: 'TWD';
+  as_of: string|null;
+  unrealized_pct?: string|null;
+  day_pct?: string|null;
+};
 export type HistoryQuery = { from: string; to: string; limit?: number; account?: string; cursor?: string; mode?: string; category?: string; tag?: string; type?: string; q?: string; min?: string; max?: string; sort?: string; currency?: string; merchant?: string; project?: string; exclude_projects?:'true' };
 export type HistoryPage = {
   rows: Transaction[];

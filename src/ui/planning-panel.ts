@@ -68,7 +68,11 @@ export class PlanningPanel {
     this.summary=null;this.reminders=null;
     this.tab='budget';this.month=today().slice(0,7);this.currency='TWD';this.openItems.clear();
   }
-  load(){return this.task.read(()=>this.readAll(),data=>this.apply(data));}
+  async load(openAlerts=false){
+    if(openAlerts&&!this.task.disabled){this.tab='alerts';this.draft=null;}
+    await this.task.read(()=>this.readAll(),data=>this.apply(data));
+    if(this.tab==='alerts')await this.readReminders();
+  }
   retry(){return this.task.retry();}
   cancel(){if(!this.task.disabled){this.draft=null;this.task.paint();}}
   selectTab(value:string){

@@ -245,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
         id_hit = DETAIL.fullmatch(path)
         if portal or path in (CATALOG, TRANSACTIONS, CAPABILITIES, HISTORY) or id_hit:
             owner.require_session(headers)
+            if portal and portal[0] == 'external-read':
+                self._success(self.server.projection.portal_read(None, portal, query))
+                return
             if path == TRANSACTIONS:
                 if query not in ('', 'limit=25&types=expense', 'types=expense&limit=25'):
                     raise bad_request()
