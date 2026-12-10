@@ -271,3 +271,18 @@ def test_merchant_words_that_look_like_promos_keep_the_charge(body, amount, ambi
     """Only a cue right before or after the number marks it as marketing; a skipped figure asks for a check."""
     parsed = drafts.read_notice('', '刷卡通知', body, NOW)
     assert (parsed['amount'], parsed['ambiguous']) == (amount, ambiguous)
+
+
+def test_bank_notice_without_card_digits_suggests_the_bank_card_account(ledger):
+    """玉山 notices carry no card digits and CUBE ones never say 國泰 in the account name; deposit accounts lose."""
+    with sqlite3.connect(ledger.path) as c:
+        for key, name, card in (('Bank', '玉山銀行', 0), ('Second', '玉山 Unicard', 1),
+                                ('Wallet', '國泰投資交割戶', 0), ('Invest', 'Cube 信用卡', 1)):
+            c.execute("UPDATE accounts SET display_name=?, bucket='living', is_debt=?, account_type=?, "
+                      "account_group=? WHERE account_key=?",
+                      (name, card, 'debt' if card else 'cash', 'credit_card' if card else 'bank', key))
+    put(ledger, {'title': '玉山銀行', 'body': '信用卡消費135元通知'})
+    put(ledger, {'title': '國泰世華', 'body': '【刷卡通知】金額NT$695元\n卡號末四碼1234於 2026/12/01 12:32在\nOPENAI 刷卡。'})
+    with ledger.reading() as c:
+        rows = {row['amount']: row['suggested_account_key'] for row in drafts.listing(c)['rows']}
+    assert rows == {'135': 'Second', '695': 'Invest'}

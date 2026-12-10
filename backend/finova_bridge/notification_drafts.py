@@ -255,11 +255,16 @@ def _suggest_account(c, row, accounts):
     for alias, key in c.execute('SELECT alias,account_key FROM account_aliases'):
         aliases.setdefault(key, []).append(alias)
     labels = {key: ' '.join([key, name, *aliases.get(key, [])]).casefold() for key, name in accounts.items()}
-    for needle in (row['card_hint'], row['bank'] and row['bank'].casefold()):
-        if needle:
-            hits = [key for key, label in labels.items() if needle in label]
-            if len(hits) == 1:
-                return hits[0]
+    # A charge notice is a card charge: the bank's only card account (`玉山 Unicard`, `Cube 信用卡`) beats
+    # its deposit accounts, and any of the bank's words (`國泰` or `cube`) may name it.
+    cards = {key for key, in c.execute("SELECT account_key FROM accounts WHERE account_group='credit_card'")}
+    words = next((words for name, words in BANKS if name == row['bank']), ())
+    searches = ((row['card_hint'],), labels), (words, {key: label for key, label in labels.items() if key in cards}),
+    searches += ((row['bank'] and row['bank'].casefold(),), labels),
+    for needles, pool in searches:
+        hits = {key for key, label in pool.items() for needle in needles if needle and needle in label}
+        if len(hits) == 1:
+            return hits.pop()
     return None
 
 
