@@ -50,6 +50,14 @@ AMOUNT_PATTERNS = tuple(
      (re.compile(r'(?<![A-Za-z])\$\s*' + NUMBER), 'TWD', False))
 FOREIGN = re.compile(r'(?<![A-Za-z])(?:' + '|'.join(words for words, code in CURRENCY_WORDS if code != 'TWD') + r')(?![A-Za-z])', re.I)
 REFUND = re.compile(r'退款|退刷|退貨|取消交易|交易取消|沖正|撤銷')
+# A charge notice names the spending. Marketing (`最高回饋5,875元`, `滿3,000元`, `NT$1,000即贈`) and bills
+# (`應繳金額`, `帳款NT$8,000`) put their cue right next to the number; a cue further back is a merchant name
+# (`熊貓外送消費NT$250`) and must not drop the charge.
+SPENDING = re.compile(r'刷卡|消費|交易|扣款|支付|付款|授權|簽帳|請款|核准|款項|charge|purchase|spent|transaction', re.I)
+# Statements list spending already counted by each charge notice.
+BILL = re.compile(r'帳單|已出帳|繳款截止')
+PROMO_BEFORE = re.compile(r'(?:(?:回饋|最高|最低|現折|折扣|優惠|紅利|點數|應繳|帳單|帳款|繳款|額度|累計|累積|首刷)[^\s0-9]{0,2}|[滿達贈])\s*$')
+PROMO_AFTER = re.compile(r'\s*(?:元|圓)?\s*[，,]?\s*(?:以上|即贈|即可|即享|起)')
 CARD = (re.compile(r'(?:末四碼|末4碼|末四位|末4位|尾碼|尾數|末碼)\D{0,4}([0-9]{4})'),
         re.compile(r'[*＊xX•·]{2,}\s*-?\s*([0-9]{4})(?![0-9])'))
 MERCHANT = (
@@ -102,11 +110,16 @@ def _when(text, received):
 
 
 def read_notice(app, title, body, received):
-    """Return parsed fields, or None when the notice has no money amount."""
+    """Return parsed fields, or None when the notice is not a charge with a money amount."""
     text = '\n'.join(part for part in (title, body) if part)
-    found = []
+    if not SPENDING.search(text) and not REFUND.search(text) or BILL.search(text):
+        return None
+    found, skipped = [], False
     for pattern, code, explicit in AMOUNT_PATTERNS:
         for match in pattern.finditer(text):
+            if PROMO_BEFORE.search(text, max(0, match.start() - 8), match.start()) or PROMO_AFTER.match(text, match.end()):
+                skipped = True
+                continue
             value = _decimal(match[1])
             if value is not None:
                 found.append((match.start(), value, code, explicit))
@@ -119,7 +132,9 @@ def read_notice(app, title, body, received):
         amount, currency = next(((value, code) for _, value, code, named in found if named and code != 'TWD'),
                                 (amount, currency))
     # Several amounts, or a TWD reading next to a foreign currency word, must be checked by hand.
-    unsure = len({value for _, value, _, _ in found}) > 1 or currency == 'TWD' and bool(FOREIGN.search(text))
+    # A skipped reward or bill amount also means the notice mixes in other figures.
+    unsure = (skipped or len({value for _, value, _, _ in found}) > 1
+              or currency == 'TWD' and bool(FOREIGN.search(text)))
     merchant = None
     for pattern in MERCHANT:
         if match := pattern.search(text):

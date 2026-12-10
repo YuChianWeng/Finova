@@ -190,7 +190,7 @@ def test_waiting_drafts_appear_in_owner_reminders(ledger):
     ('消費 NT$380（原幣 USD）', '380', 'TWD', True),
 ])
 def test_foreign_currency_after_the_number_is_not_read_as_twd(body, amount, currency, ambiguous):
-    parsed = drafts.read_notice('CUBE', '', body, NOW)
+    parsed = drafts.read_notice('CUBE', '刷卡通知', body, NOW)
     assert (parsed['amount'], parsed['currency'], parsed['ambiguous']) == (amount, currency, ambiguous)
 
 
@@ -213,7 +213,7 @@ def test_date_after_at_word_is_not_a_merchant():
     ('消費金額：12.50 USD', '12.50', 'USD'), ('金額:12.50 USD', '12.50', 'USD'), ('交易金額：1,000 日圓', '1000', 'JPY'),
 ])
 def test_time_or_card_digits_before_currency_are_not_amounts(body, amount, currency):
-    parsed = drafts.read_notice('CUBE', '', body, NOW)
+    parsed = drafts.read_notice('CUBE', '刷卡通知', body, NOW)
     assert (parsed['amount'], parsed['currency'], parsed['ambiguous']) == (amount, currency, False)
 
 
@@ -233,3 +233,41 @@ def test_foreign_words_inside_names_do_not_warn():
 def test_reads_real_cube_and_esun_wallet_notices(title, body, expected):
     """Shapes copied from real notifications; a percentage is never a second amount."""
     assert drafts.read_notice('', title, body, NOW) == expected
+
+
+@pytest.mark.parametrize('body', [
+    '玉山雙12購物盛典,給今年一個完美Ending\n最高回饋5,875元或現折萬元!2026年最後一檔網購活動,無論是交換禮物或是寵愛自己玉山都能滿足您!',
+    '國泰世華\n本月刷卡滿3,000元享5%回饋，最高回饋300元',
+    '帳單已出爐，本期應繳金額NT$12,345',
+    '信用卡帳單：本期消費總額請參考，帳單金額NT$8,000',
+    '信用卡帳款NT$8,000已於12/09自動扣款成功',
+    '您本期帳單消費金額NT$8,000，繳款截止日12/25',
+    '信用卡帳單已出帳，帳單消費金額 NT$8,000',
+    '新戶首刷禮！活動期間刷卡NT$1,000即贈好禮',
+    '累積消費達NT$5,000，即可獲得星巴克券',
+    '單筆刷卡NT$3,000以上，分期0利率',
+])
+def test_marketing_and_statement_amounts_are_not_charges(body):
+    """A real promo once became a draft; rewards, thresholds and bills are not spending."""
+    assert drafts.read_notice('', '', body, NOW) is None
+
+
+def test_points_offset_keeps_the_charge_and_asks_for_a_check():
+    body = '卡號末四碼1234於OPENAI刷卡交易，交易時間2026-12-01 12:32:49。點數每1點可折抵NT$1刷卡消費'
+    parsed = drafts.read_notice('', '【可折抵刷卡通知】約NT$695', body, NOW)
+    assert (parsed['amount'], parsed['ambiguous']) == ('695', True)
+
+
+@pytest.mark.parametrize('body, amount, ambiguous', [
+    ('您的玉山卡於12/09 15:32在熊貓外送消費NT$250', '250', False),
+    ('卡號末四碼1234於12/09在Uber Eats外送 消費NT$320', '320', False),
+    ('於Foodpanda外送刷卡250元', '250', False),
+    ('卡號末四碼1234於享溫馬消費NT$500', '500', False),
+    ('卡號末四碼1234於滿福堡店消費NT$99', '99', False),
+    ('紅利折抵後消費NT$900', '900', False),
+    ('卡號末四碼1234於熊貓外送消費NT$250，本月累計消費NT$3,000', '250', True),
+])
+def test_merchant_words_that_look_like_promos_keep_the_charge(body, amount, ambiguous):
+    """Only a cue right before or after the number marks it as marketing; a skipped figure asks for a check."""
+    parsed = drafts.read_notice('', '刷卡通知', body, NOW)
+    assert (parsed['amount'], parsed['ambiguous']) == (amount, ambiguous)
