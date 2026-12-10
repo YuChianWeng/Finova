@@ -143,6 +143,8 @@ def test_shortcut_catalog_filters_accounts_and_categories_by_transaction_kind(le
     assert 'Second（TWD）' not in income['帳戶選項']
     assert income['帳戶資料']['Foreign（USD）'] == {'帳戶代碼':'Foreign','幣別':'USD'}
     assert expense['分類資料']['food › Lunch'] == 'food.lunch'
+    options = expense['分類選項']
+    assert options.index('food') + 1 == options.index('food › Lunch')
     assert 'other' not in expense['分類資料'].values()
     assert income['分類資料'] == {'income':'income'}
 

@@ -18,12 +18,14 @@ def _menu(entries):
 
 
 def _category_entries(meta, categories, kind):
-    for key, name in categories.items():
-        category = meta.categories[key]
-        if category.kind != kind:
+    keys = [key for key in categories if meta.categories[key].kind == kind]
+    for main in keys:
+        if meta.categories[main].parent_key in categories:
             continue
-        parent = categories.get(category.parent_key)
-        yield key, f'{parent} › {name}' if parent else name, key
+        yield main, categories[main], main
+        for key in keys:
+            if meta.categories[key].parent_key == main:
+                yield key, f'{categories[main]} › {categories[key]}', key
 
 
 def read_shortcut_catalog(store):
