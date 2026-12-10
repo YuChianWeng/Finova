@@ -1,6 +1,6 @@
 # Finova 正式版使用與維護手冊
 
-2026.12.10-X.2 使用 SQLite schema 2。Web、CLI、MCP、n8n 和 iPhone 捷徑共用同一帳本。X 版加入 iPhone 刷卡通知草稿，X.1 排除行銷與帳單通知，X.2 依銀行預選唯一的信用卡帳戶。 [T 版交付紀錄](PROGRESS.md#t-其他入口整合)
+2026.12.10-X.3 使用 SQLite schema 2。Web、CLI、MCP、n8n 和 iPhone 捷徑共用同一帳本。X 版加入 iPhone 刷卡通知草稿，X.1 排除行銷與帳單通知，X.2 依銀行預選唯一的信用卡帳戶，X.3 重新設計報表查詢期間。 [T 版交付紀錄](PROGRESS.md#t-其他入口整合)
 
 ## 日常使用
 
@@ -61,6 +61,8 @@ Finova Web 目前允許四台核准裝置直接開啟帳本。每台裝置的 Ta
 回退時先停止服務，將 Serve 的 18450 根路由指回 `http://127.0.0.1:18452`，保留 `/finova-intake`。將 `/opt/finova-instance/runtime.before-trusted-device-20261207` 恢復為正式目錄，停用 `trusted-devices.json` 和 `finova-instance.service.d/trusted-device.conf`，重新載入 systemd 並啟動。核對原登入、寫入閘門及帳本 schema。部署收據保存在本機私有的 `stock-watch/backend/.local/finova-device-release-2026-12-07/`。
 
 ### 檢查與發布
+
+X.3 版於 2026-12-10 切換，只更新報表查詢區的版面，核對項目與 X 版相同。
 
 X.2 版於 2026-12-10 切換，只更新通知草稿的建議帳戶，核對項目與 X 版相同。
 

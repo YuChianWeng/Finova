@@ -73,14 +73,19 @@ function foreignHomeTotals(data:PortalReport|null){
 }
 
 export function reportPage(data:PortalReport|null,from:string,to:string,status:string,busy:boolean, options?:{currency:string;excludeProjects:boolean;currencies:string[]}){
-  const select=options?`<label>統計幣別<select class="in" name="currency" ${busy?'disabled':''}>${options.currencies.map(code=>`<option value="${esc(code)}" ${code===options.currency?'selected':''}>${esc(code)}</option>`).join('')}</select></label>
-    <label class="report-checkbox"><input type="checkbox" name="exclude_projects" ${busy?'disabled':''} ${options.excludeProjects?'checked':''}> 排除專案支出</label>`:'';
+  const off=busy?'disabled':'';
+  const options_=options?`<div class="report-options"><label class="report-currency"><span>幣別</span><select class="in" name="currency" aria-label="統計幣別" ${off}>${options.currencies.map(code=>`<option value="${esc(code)}" ${code===options.currency?'selected':''}>${esc(code)}</option>`).join('')}</select></label>
+    <label class="report-checkbox"><input type="checkbox" name="exclude_projects" ${off} ${options.excludeProjects?'checked':''}> 排除專案支出</label></div>`:'';
   const now=today();
   const periods=[['today','今天',now],['week','本週',weekStart(now)],['month','本月',monthStart(monthOf(now))],['year','今年',now.slice(0,4)+'-01-01']];
   const matched=periods.find(([, ,start])=>from===start&&to===now)?.[0];
-  const form=`<section class="card report-filters"><div class="finance-card-head"><h2 class="h2">查詢期間</h2>
-    <div class="finance-segments" aria-label="常用報表期間">${periods.map(([v,l])=>`<button class="btn sm" data-a="portal-period" data-key="${v}" aria-pressed="${v===matched}" ${busy?'disabled':''}>${l}</button>`).join('')}</div></div>
-    <form id="portal-report-search" class="portal-report-form"><label>開始日期<input class="in" type="date" name="from" value="${esc(from)}" max="${esc(now)}" required></label><label>結束日期<input class="in" type="date" name="to" value="${esc(to)}" max="${esc(now)}" required></label>${select}<button class="btn p" ${busy?'disabled':''}>${busy?'查詢中…':'查詢報表'}</button></form>
+  const form=`<section class="card report-filters"><h2 class="h2">查詢期間</h2>
+    <div class="finance-segments report-periods" aria-label="常用報表期間">${periods.map(([v,l])=>`<button class="btn sm" data-a="portal-period" data-key="${v}" aria-pressed="${v===matched}" ${off}>${l}</button>`).join('')}</div>
+    <form id="portal-report-search" class="portal-report-form"><div class="report-range">
+      <label class="report-date"><span>開始</span><input type="date" name="from" aria-label="開始日期" value="${esc(from)}" max="${esc(now)}" required ${off}></label>
+      <span class="report-range-sep" aria-hidden="true">${ic('chev-r','s')}</span>
+      <label class="report-date"><span>結束</span><input type="date" name="to" aria-label="結束日期" value="${esc(to)}" max="${esc(now)}" required ${off}></label>
+    </div>${options_}<button class="btn p report-submit" ${off}>${busy?'查詢中…':'查詢報表'}</button></form>
     ${status?`<p role="status">${esc(status)}</p>`:''}</section>`;
   if(!data)return `<div class="finance-stack">${form}</div>`;
   const currency=data.currency??'TWD';
@@ -102,7 +107,7 @@ export function settingsPage(data:PortalSettings|null,catalog:Catalog|null,theme
   const cats=catalog?.categories.flatMap(c=>[c.name,...c.children.map(k=>'↳ '+k.name)])??[];
   return `<section class="card"><h2 class="h2">顯示與裝置</h2><div class="portal-actions"><button class="btn" data-a="portal-theme" data-key="light" aria-pressed="${theme==='light'}">淺色</button><button class="btn" data-a="portal-theme" data-key="dark" aria-pressed="${theme==='dark'}">深色</button><button class="btn" data-a="portal-theme" data-key="system" aria-pressed="${theme==='system'}">跟隨系統</button></div><p class="sm mu">主題設定儲存在這部裝置。</p><button class="btn" data-a="portal-check-update">檢查 App 更新</button><p role="status">${esc(status)}</p></section>
     <section class="card"><h2 class="h2">帳本與資料</h2><p>時區：Asia/Taipei · 依帳戶原幣記帳</p><p>${data?`目前帳本 ${data.records} 筆紀錄`:'正在讀取帳本狀態…'}</p><div class="portal-actions">${go('/settings/trash','最近刪除 · 30 天內復原','trash')}${go('/accounts','帳戶與餘額','wallet')}${go('/settings/accounts','帳戶管理','wallet')}${go('/settings/accounts/opening','期初設定','wallet')}${go('/reconcile','對帳','scale')}${go('/settings/categories','分類管理','grid')}${go('/settings/tags','標籤管理','tag')}${go('/settings/templates','常用記帳範本','star')}</div><p class="sm mu">${esc(data?.data_notice??'依帳本既有紀錄顯示。')}</p><p class="sm mu">期初確認後可查看帳面餘額；對帳差異可保留待查或明確建立調整。分類與標籤可由上方管理。</p></section>
-    <section class="card"><h2 class="h2">目前記帳分類</h2><div class="portal-catalog">${cats.map(n=>`<span>${esc(n)}</span>`).join('')}</div></section><p class="xs mu">Finova · 2026.12.10-X.2</p>`;
+    <section class="card"><h2 class="h2">目前記帳分類</h2><div class="portal-catalog">${cats.map(n=>`<span>${esc(n)}</span>`).join('')}</div></section><p class="xs mu">Finova · 2026.12.10-X.3</p>`;
 }
 export function trashPage(items:TrashItem[]|null,status:string,busy:boolean){
   return `<section class="card"><h2 class="h2">最近刪除</h2><p class="sm mu">可復原支援的收支及轉帳，刪除後 30 天內有效。轉帳包含兩個帳戶及原手續費，整組復原。復原沿用原紀錄，不會重複新增。</p><p role="status">${esc(status)}</p>${items?items.length?`<ul class="portal-simple-list">${items.map(t=>`<li><div><b>${esc(t.merchant||'未命名紀錄')}</b><small>${esc(t.date)} · ${t.type==='credit_card_payment'?'繳卡費':t.type==='transfer'?'轉帳':t.type==='income'?'收入':t.type==='adjustment'?'信用卡退款':'支出'} · ${amount(t.amount,t.currency)}</small><small>可復原至 ${esc(t.purge_after.slice(0,10))}</small></div><button class="btn sm" data-a="portal-restore" data-id="${t.id}" ${busy?'disabled':''}>復原</button></li>`).join('')}</ul>`:'<p>目前沒有可復原的紀錄。</p>':'<p>正在讀取最近刪除…</p>'}<button class="btn" data-a="portal-retry" ${busy?'disabled':''}>重新讀取</button></section>`;
