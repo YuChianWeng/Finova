@@ -73,6 +73,32 @@ def view(row,meta):
     return result
 
 
+SUBCATEGORY_ICONS={
+    '早餐':'sunrise','午餐':'sun','晚餐':'moon','點心':'cake','飲料':'cup','水果':'apple',
+    '捷運公車':'metro','高鐵台鐵':'train','計程車':'car','加油停車':'fuel',
+    '日用品':'basket','衣物鞋包':'shirt','3C 電子':'phone','運動用品':'dumbbell','食材':'carrot',
+    '運動健身':'run','遊戲':'gamepad','旅遊':'plane','社團活動':'users',
+    '電信網路':'wifi','AI 工具':'spark','影音':'film','學習':'grad',
+    '看診':'stetho','藥品':'pill','洗衣':'washer','剪髮':'scissors',
+}
+SPARE_ICONS=('star','target','ticket','camera','bell','house','home','card','wallet','receipt','tag','clock','cal')
+
+
+def subcategory_icons(categories):
+    """Give each subcategory its own icon; fall back to its main icon only when none is left."""
+    used={cat['icon'] for cat in categories}|{
+        kid['icon'] for cat in categories for kid in cat['children'] if kid['icon']}
+    for cat in categories:
+        for kid in cat['children']:
+            if kid['icon']:
+                continue
+            icon=SUBCATEGORY_ICONS.get(kid['name'].strip())
+            if icon is None or icon in used:
+                icon=next((name for name in SPARE_ICONS if name not in used),None)
+            kid['icon']=icon or cat['icon']
+            used.add(kid['icon'])
+
+
 class Projection:
     from .portal import route as portal_route,read as portal_read
     portal_route=staticmethod(portal_route)
@@ -104,8 +130,7 @@ class Projection:
         for cat in data['categories']:
             cat['icon']=cat['icon'] or old.CATEGORIES.get(cat['category_key'],'in' if cat['kind']=='income' else 'dots')
             cat['children']=[kid for kid in cat['children'] if kid['category_key'] in categories]
-            for child in cat['children']:
-                child['icon']=child['icon'] or cat['icon']
+        subcategory_icons(data['categories'])
         data['categories']=[cat for cat in data['categories'] if cat['category_key'] in categories]
         for field in ('expense_categories','income_categories'):
             data['frequent'][field]=[key for key in data['frequent'][field] if key in categories]
