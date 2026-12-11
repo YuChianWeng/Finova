@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountOption, Transaction } from "../src/types/ledger";
-import { accountDirectory, accountRows, calendar, cashDetail, cashGroups, dateMonths, groupDates, isCashExpense, isPortalTransaction, privateNav, recentScope } from "../src/ui/private-ledger";
+import { accountDirectory, accountRows, calendar, cashDetail, cashGroups, cashRow, dateMonths, groupDates, isCashExpense, isPortalTransaction, privateNav, recentScope } from "../src/ui/private-ledger";
+import { reportRows } from "../src/ui/search-pages";
 
 const account = (key: string, name: string): AccountOption => ({ account_key: key, name, currency: "TWD", group: "cash", icon: null, aliases: [], can_record: true, is_archived: false });
 const row = (id: number, date: string, a: AccountOption): Transaction => ({ id, version: 1, date, occurred_at: `${date}T08:30:00+08:00`, direction: "out", type: "expense",
@@ -57,5 +58,20 @@ describe("formal cash portal view adapter", () => {
     expect(detail).toContain("A &amp; B &lt;測試&gt;");
     expect(detail).toContain("兩行\n備註");
     expect(detail).not.toContain("<button");
+  });
+  it("uses the selected category as the title when the transaction name is blank", () => {
+    const dinner: Transaction = {
+      ...rows[0],
+      merchant: null,
+      category: {
+        main: rows[0].category!.main,
+        sub: { category_key: "food.dinner", name: "晚餐", icon: "moon" },
+      },
+    };
+    expect(cashRow(dinner)).toContain('<span class="tx-t"><span>晚餐</span>');
+    expect(cashDetail({ ...dinner, merchant: " " })).toContain("<h2>晚餐</h2>");
+    expect(reportRows([dinner])).toContain("<b>晚餐</b>");
+    expect(reportRows([{ ...dinner, merchant: "家庭聚餐" }])).toContain("<b>家庭聚餐</b>");
+    expect(reportRows([{ ...dinner, category: { ...dinner.category!, sub: null } }])).toContain("<b>餐飲</b>");
   });
 });

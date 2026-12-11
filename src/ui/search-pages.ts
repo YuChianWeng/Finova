@@ -2,6 +2,7 @@ import {esc} from '../lib/dom';
 import type {HistoryQuery,SearchFacets,SearchSummary} from '../types/portal';
 import type {Transaction} from '../types/ledger';
 import {plain,sign,MINUS} from '../lib/money';
+import {transactionTitle} from './components';
 export function formQuery(form:HTMLFormElement,previous:HistoryQuery):HistoryQuery{
   const data=new FormData(form),q:Record<string,string|number>={limit:25};
   for(const k of ['from','to','account','category','tag','type','q','min','max','sort','currency','project']){const v=String(data.get(k)??'').trim();if(v)q[k]=v;}
@@ -28,5 +29,5 @@ export function searchSummary(s:SearchSummary,loaded:number,complete:boolean){
   return `<section aria-label="篩選結果合計"><p role="status">${complete?'全部符合條件':'已能列出的紀錄'}共 ${s.count} 筆 · 已載入 ${loaded} 筆</p><p>收入 ${esc(s.currency)} ${value(s.income)} · 支出 ${value(s.expense)} · 收支結餘 ${value(s.net)}</p><p class="xs mu">依整段篩選結果計算，轉帳、繳卡費本金不列入收支。</p></section>`;
 }
 export function reportRows(rows:Transaction[]){
-  return `<ul class="portal-simple-list" aria-label="報表唯讀明細">${rows.map(t=>`<li><div><b>${esc(t.merchant||'未命名紀錄')}</b><small>${esc(t.date)} · ${esc(t.account.name)} · ${t.card_refund_of?'信用卡退款':t.type==='income'?'收入':t.type==='loan_interest_payment'?'借款利息':'支出'}</small><small>${esc(t.category?.main?.name??'未分類／待對應')}${t.category?.sub?' › '+esc(t.category.sub.name):''}</small><small>${esc(t.note??'')}${t.tags.length?' · '+t.tags.map(x=>esc(x.name)).join(' / '):''}</small></div><b class="num">${t.card_refund_of?MINUS:''}${esc(t.amount.currency)} ${esc(t.amount.amount)}</b></li>`).join('')}</ul>`;
+  return `<ul class="portal-simple-list" aria-label="報表唯讀明細">${rows.map(t=>`<li><div><b>${esc(transactionTitle(t,'未命名紀錄'))}</b><small>${esc(t.date)} · ${esc(t.account.name)} · ${t.card_refund_of?'信用卡退款':t.type==='income'?'收入':t.type==='loan_interest_payment'?'借款利息':'支出'}</small><small>${esc(t.category?.main?.name??'未分類／待對應')}${t.category?.sub?' › '+esc(t.category.sub.name):''}</small><small>${esc(t.note??'')}${t.tags.length?' · '+t.tags.map(x=>esc(x.name)).join(' / '):''}</small></div><b class="num">${t.card_refund_of?MINUS:''}${esc(t.amount.currency)} ${esc(t.amount.amount)}</b></li>`).join('')}</ul>`;
 }

@@ -6,7 +6,7 @@ import { addDays, daysBetween, dow, monthEnd, monthLabel, monthOf, monthStart, s
 import { esc, ic } from "../lib/dom";
 import { fmt, MINUS } from "../lib/money";
 import { href } from "../router";
-import { catColor, catIconName, emptyState, SOURCE_TEXT } from "./components";
+import { catColor, catIconName, emptyState, SOURCE_TEXT, transactionTitle } from "./components";
 
 export const RECENT_LIMIT = 25;
 export type Tab = "accounts" | "daily" | "home" | "reports" | "settings" | "planning";
@@ -86,7 +86,7 @@ export function calendar(rows: readonly Transaction[], selected: string | null, 
   </aside>`;
 }
 
-const nameOf = (t: Transaction) => t.transfer ? `${t.type==='credit_card_payment'?'繳卡費':'轉帳'} · ${t.transfer.leg==='out'?'轉至':'來自'}${t.transfer.counterpart.account_name}` : t.card_refund_of ? '信用卡退款 · '+(t.merchant||'#'+t.card_refund_of) : t.merchant || t.category?.sub?.name || t.category?.main?.name || "現金支出";
+const nameOf = (t: Transaction) => t.transfer ? `${t.type==='credit_card_payment'?'繳卡費':'轉帳'} · ${t.transfer.leg==='out'?'轉至':'來自'}${t.transfer.counterpart.account_name}` : t.card_refund_of ? '信用卡退款 · '+(t.merchant?.trim()||'#'+t.card_refund_of) : transactionTitle(t, t.type === "income" ? "收入" : "現金支出");
 const categoryOf = (t: Transaction) => [t.category?.main.name, t.category?.sub?.name].filter(Boolean).join(" › ");
 const outflow = (t: Transaction) => (t.direction === 'in' ? '+' : MINUS) + esc(fmt(t.amount.amount, t.amount.currency));
 export function cashRow(t: Transaction, showDate=false) {

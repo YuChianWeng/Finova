@@ -27,6 +27,8 @@ export const TYPE_TEXT: Partial<Record<L.TransactionType, string>> = {
 };
 export const isTransferType = (t: L.TransactionType) => t === "transfer" || t === "credit_card_payment";
 export const isUncat = (t: L.Transaction) => t.category?.main.category_key === "uncategorized";
+export const transactionTitle = (t: Pick<L.Transaction, "merchant" | "category">, fallback: string) =>
+  t.merchant?.trim() || t.category?.sub?.name || t.category?.main.name || fallback;
 
 /* ---------------- 金額 ---------------- */
 export function amtHTML(t: L.Transaction): string {
@@ -51,7 +53,7 @@ export type RowOpt = { showDate?: boolean; batch?: boolean; balance?: boolean; n
 export function txRow(t: L.Transaction, o: RowOpt = {}): string {
   const [icn, col] = txVisual(t);
   const pending = !!t.is_pending_sync;
-  let title = esc(t.merchant || (t.category ? (t.category.sub ?? t.category.main).name : TYPE_TEXT[t.type] ?? ""));
+  let title = esc(transactionTitle(t, TYPE_TEXT[t.type] ?? ""));
   let sub: string;
   if (isTransferType(t.type) && t.transfer) {
     const [a, b] = t.transfer.leg === "out" ? [t.account.name, t.transfer.counterpart.account_name] : [t.transfer.counterpart.account_name, t.account.name];

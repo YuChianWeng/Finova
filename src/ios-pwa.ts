@@ -6,7 +6,7 @@ import type { Catalog, CreateTransactionRequest, CreateTransferRequest, Transact
 import type { HistoryPage, HistoryQuery, SearchFacets, PortalCapabilities, PortfolioValue } from './types/portal';
 import { $, $$, esc, ic, store } from "./lib/dom";
 import { fmt, setCurrencies,calc,curInfo } from "./lib/money";
-import { app, catLabel } from "./state";
+import { app, catLabel, findCat } from "./state";
 import { actions, effTheme, startEvents } from "./app";
 import { current, navigate, startRouter } from "./router";
 import { api } from "./api/ledger";
@@ -214,10 +214,13 @@ function paintTop(owner: boolean, entry: boolean) {
   }
   const title = detail ? (multi() ? '記錄詳情' : "支出詳情") : ({"planning":"預算、專案與目標","card-statements":"信用卡帳單與對帳","exchange":"跨幣別轉帳","account-cleanup":"刪除／合併與復原","account-tools":"批次期初與帳戶工具",opening:"期初設定","settings-accounts":"帳戶管理",reconcile:"對帳",templates:"常用記帳範本"} as Record<string,string>)[current().name] || (current().name === "new" ? "新增記錄" : historyOpen ? "歷史明細" : tab === "accounts" ? "帳戶總覽" : tab === "home" ? "首頁概覽" : tab === "reports" ? "收支報表" : tab === "settings" ? (current().name==='categories'?'分類管理':current().name==='tags'?'標籤管理':'設定') : "每日明細");
   const dark = effTheme() === "dark";
+  const notificationCenter = capabilities?.features.planning
+    ? `<a class="ibtn round" href="/finance/planning?tab=alerts" aria-label="通知中心" title="通知中心">${ic("bell")}</a>`
+    : "";
   const left = detail || current().name === "new" || historyOpen
     ? `<button class="ibtn round" data-a="${detail ? "ios-detail-back" : historyOpen ? "ios-history-back" : "ios-entry-back"}" aria-label="返回">${ic("chev-l")}</button>`
-    : `<button class="ibtn round" data-a="ios-theme" aria-label="${dark ? "切換為淺色" : "切換為深色"}">${ic(dark ? "sun" : "moon")}</button>`;
-  paintChrome("#topin", `${left}<h1 id="ios-page-title" class="ttl" tabindex="-1">${title}</h1><div class="ios-top-right">${expanded()&&!entry?'<a class="ibtn round" href="/finance/" aria-label="首頁">'+ic("home")+"</a>":""}${ledgerBadge()}<button class="btn sm" data-a="ios-logout">${app.online && !trustedDevices ? "登出" : "鎖定"}</button></div>`);
+    : `${notificationCenter}<button class="ibtn round" data-a="ios-theme" aria-label="${dark ? "切換為淺色" : "切換為深色"}">${ic(dark ? "sun" : "moon")}</button>`;
+  paintChrome("#topin", `<div class="ios-top-left">${left}</div><h1 id="ios-page-title" class="ttl" tabindex="-1">${title}</h1><div class="ios-top-right">${expanded()&&!entry?'<a class="ibtn round" href="/finance/" aria-label="首頁">'+ic("home")+"</a>":""}${ledgerBadge()}<button class="btn sm" data-a="ios-logout">${app.online && !trustedDevices ? "登出" : "鎖定"}</button></div>`);
 }
 function paintBanners(owner: boolean, entry: boolean) {
   const offline = owner && !app.online ? '<p class="ios-banner" role="status">目前離線 · 儲存的紀錄先在此裝置待同步</p>' : "";
@@ -457,7 +460,7 @@ function queuedSummary(item:queue.QueueItem){
       fields:`<small>轉出帳戶：${esc(b.from_account_key)} · 轉入帳戶：${esc(b.to_account_key)}</small>${b.fee?`<small>另計手續費：${esc(b.fee.amount)} TWD</small>`:''}`};
   }
   const b=item.body as CreateTransactionRequest;
-  return {name:b.merchant||catLabel(b.category_key)||(b.type==='income'?'未命名收入':'未命名支出'),amount:b.amount,currency:b.currency,at:b.occurred_at,note:b.note,
+  return {name:b.merchant?.trim()||findCat(b.category_key)?.name||catLabel(b.category_key)||(b.type==='income'?'未命名收入':'未命名支出'),amount:b.amount,currency:b.currency,at:b.occurred_at,note:b.note,
     fields:`<small>帳戶代碼：${esc(b.account_key)} · 分類代碼：${esc(b.category_key)}</small>`};
 }
 function pendingRow(item: queue.QueueItem, rejected = false) {

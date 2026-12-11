@@ -7,7 +7,7 @@
 .ios-private:not(.ios-unlocked) .top-in { max-width: var(--ios-login-width); }
 .ios-private:not(.ios-unlocked) .top-in { justify-content: space-between; }
 .ios-private:not(.ios-unlocked) .top { border-bottom: 0; }
-.ios-brand,.ios-top-right { display: flex; align-items: center; gap: 8px; }
+.ios-brand,.ios-top-left,.ios-top-right { display: flex; align-items: center; gap: 8px; }
 .ios-brand img { border-radius: 9px; }
 .ios-brand b { display: block; font-size: 17px; line-height: 1.1; }
 .ios-brand span { display: block; font-size: 11px; color: var(--mu); }
@@ -22,8 +22,9 @@
 .ios-private .ios-banner { background: var(--s2); border-left: 3px solid var(--ac); padding: 8px 10px; border-radius: 7px; font-size: 13px; }
 .ios-sync-banner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0 12px; margin-top: 8px; }
 .ios-sync-banner .link { min-height: 44px; }
-.ios-unlocked .top-in { display: grid; grid-template-columns: 1fr auto 1fr; }
-.ios-unlocked .top-in h1 { margin: 0; font-size: 20px; }
+.ios-unlocked .top-in { display: grid; grid-template-columns: minmax(max-content,1fr) minmax(0,auto) minmax(max-content,1fr); }
+.ios-unlocked .top-in h1 { margin: 0; font-size: 20px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.ios-top-left { justify-self: start; }
 .ios-top-right { justify-self: end; }
 .ios-unlocked .rbtn:disabled,.ios-unlocked .fab:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
 .ios-unlocked .ios-nav-off { cursor: default; color: var(--mu); }
